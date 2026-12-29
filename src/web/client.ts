@@ -625,22 +625,25 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
   return group
 }
 
-let transcriptCache: { scope: string; count: number; busy: boolean; last: string } | undefined
+let transcriptCache:
+  { scope: string; count: number; busy: boolean; last: string; patches?: unknown } | undefined
 function transcript(autoscroll = true, force = false) {
   const count = state.history.length
   const scope = [state.engine, state.active, state.lang, document.body.classList.contains('light')].join(
     '/',
   )
   const prior = !force && transcriptCache?.scope === scope ? transcriptCache : undefined
+  const tail = state.history.at(-1)
+  const patches = tail?.changes
   const last = JSON.stringify([
-    state.history.at(-1),
+    tail && { ...tail, changes: undefined },
     state.permissions,
     state.busy,
     state.error,
     state.loading,
     !!state.model,
   ])
-  if (prior?.count === count && prior.last === last) return
+  if (prior?.count === count && prior.last === last && prior.patches === patches) return
   // A finished turn is immutable. Only the tail can still receive tokens,
   // approvals or file edits, even when a queued turn has already started.
   const start =
@@ -721,8 +724,11 @@ function transcript(autoscroll = true, force = false) {
     const reply = node('div', 'reply')
     const meta = node('span', 'turn-heading', identity(turn.model))
     if (turn.effort) meta.append(span('muted', '· ' + turn.effort))
-    if (turn.elapsedMs && turn.elapsedMs >= 1000)
-      meta.append(span('quiet', '· ' + duration(turn.elapsedMs)))
+    if (turn.elapsedMs && turn.elapsedMs >= 1000) {
+      const time = span('quiet', '· ' + duration(turn.elapsedMs))
+      if (turn.timing) time.title = '/timings'
+      meta.append(time)
+    }
     if (turn.outputTokens) meta.append(span('quiet', '· ↓ ' + short(turn.outputTokens) + ' tokens'))
     const inActivity = activityModel(turn)
     if (inActivity && !turn.tasks.length) reply.append(meta)
@@ -804,7 +810,7 @@ function transcript(autoscroll = true, force = false) {
     while (log.childElementCount > start * 2) log.lastElementChild!.remove()
     log.append(content)
   }
-  transcriptCache = { scope, count, busy: state.busy, last }
+  transcriptCache = { scope, count, busy: state.busy, last, patches }
   if (autoscroll && (stick || (!wasWaiting && state.permissions.length)))
     log.scrollTop = log.scrollHeight
 }
@@ -1336,6 +1342,7 @@ function drawQueue() {
 
 let clock: ReturnType<typeof setInterval> | undefined
 function progress() {
+  if (dialog.open && current === 'timings') list()
   const bar = el('activity')
   if (bar.hidden === state.busy) bar.hidden = !state.busy
   if (!state.busy) {
@@ -1907,7 +1914,10 @@ function command(key: string, file?: string) {
   if (!state) return
   if (key === 'sessions') return toggleBoard(infoPanel.dataset.section !== 'sessions')
   if (isMenu(key)) {
-    if (state.busy && !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions'].includes(key))
+    if (
+      state.busy &&
+      !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions', 'timings'].includes(key)
+    )
       return notify(t('Disponible cuando termine el turno.', 'Available after this turn.'), false)
     current = key
     if (key === 'connect') authSelection.clear()

@@ -24,6 +24,7 @@ import {
   type Answer,
 } from './engine'
 import type { SavedSession } from './snapshot'
+import { startTiming, transition, type Timing } from './timing'
 import {
   SessionImages,
   imageInput,
@@ -48,6 +49,7 @@ export interface Turn {
   tasks: Task[]
   changes?: Change[]
   elapsedMs?: number
+  timing?: Timing
   outputTokens?: number
   interrupted?: boolean
 }
@@ -124,6 +126,7 @@ export class Session {
   private resetInProgress = false
   private cancelling = false
   private closed = false
+  private streamTimer?: ReturnType<typeof setTimeout>
   constructor(
     readonly engine: Engine,
     location: ProjectLocation,
@@ -221,6 +224,8 @@ export class Session {
     return () => this.listeners.delete(fn)
   }
   private publish() {
+    clearTimeout(this.streamTimer)
+    this.streamTimer = undefined
     for (const listener of this.listeners) listener()
   }
 
@@ -297,8 +302,12 @@ export class Session {
         break
       }
       case 'delta':
-        if (turn) turn.text += e.text
-        break
+        if (!turn || !s.busy) return
+        turn.text += e.text
+        if (turn.timing && turn.timing.first === undefined) transition(turn.timing, s, e)
+        // Coalesce streamed text only. Tool events and decisions publish immediately.
+        this.streamTimer ??= setTimeout(() => this.publish(), 32)
+        return
       case 'todos': {
         s.todos = e.items
         const active = e.items.filter((item) => item.status === 'in_progress')
@@ -370,6 +379,7 @@ export class Session {
         break
       case 'finished':
         if (!s.busy) return
+        if (turn?.timing) transition(turn.timing, s, e)
         if (turn && s.startedAt) turn.elapsedMs = Math.max(0, Date.now() - s.startedAt)
         if (turn && (e.interrupted || e.error || this.cancelling)) turn.interrupted = true
         for (const task of turn?.tasks ?? []) if (task.status === 'running') task.status = 'failed'
@@ -385,6 +395,7 @@ export class Session {
         if (s.queued.length && !s.queuePaused && this.advance()) return
         break
     }
+    if (turn?.timing && s.busy) transition(turn.timing, s, e)
     this.publish()
   }
 
@@ -397,6 +408,7 @@ export class Session {
     } catch (error) {
       if (this.state.history.at(-1) !== turn || !this.deciding.delete(request.id)) return
       this.state.permissions.push(request)
+      if (turn.timing) transition(turn.timing, this.state, { type: 'permission', request })
       this.state.error = message(error)
       this.publish()
     }
@@ -464,6 +476,7 @@ export class Session {
     s.updatedAt = s.startedAt
     const turn: Turn = {
       prompt: text,
+      timing: startTiming(s.startedAt),
       images,
       effort: effort ?? model.defaultEffort,
       mode: executionMode(mode),
@@ -712,6 +725,7 @@ export class Session {
     this.publish()
   }
   close() {
+    clearTimeout(this.streamTimer)
     this.closed = true
     this.listeners.clear()
     return this.engine.close()

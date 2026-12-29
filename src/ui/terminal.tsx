@@ -309,7 +309,7 @@ export function Terminal(props: {
         if (!isMenu(key)) return
         if (
           s().busy &&
-          !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions'].includes(key)
+          !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions', 'timings'].includes(key)
         )
           return
         if (key === 'connect') setAuthSelection(new Map())

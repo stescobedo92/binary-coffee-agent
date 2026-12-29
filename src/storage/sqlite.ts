@@ -50,6 +50,18 @@ const turn = z.object({
   model,
   text: label,
   tasks: z.array(task),
+  timing: z
+    .object({
+      start: z.number(),
+      since: z.number(),
+      end: z.number().optional(),
+      first: z.number().optional(),
+      phase: z.enum(['engine', 'tools', 'waiting']),
+      engine: z.number(),
+      tools: z.number(),
+      waiting: z.number(),
+    })
+    .optional(),
   changes: z.array(file).optional(),
   elapsedMs: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),

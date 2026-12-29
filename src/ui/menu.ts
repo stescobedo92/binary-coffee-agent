@@ -1,4 +1,5 @@
 import { identity } from '../core/identity'
+import { breakdown } from '../core/timing'
 import {
   defaultEffort,
   keyOf,
@@ -283,6 +284,7 @@ export function subscriptionStatus(s: State) {
 }
 const menus = [
   'commands',
+  'timings',
   'models',
   'effort',
   'agents',
@@ -374,6 +376,7 @@ export function menu(
     delete: t('¿Eliminar esta sesión?', 'Delete this session?'),
     repos: t('Repositorios y ramas', 'Repositories and branches'),
     commands: t('Comandos', 'Commands'),
+    timings: t('Tiempos por turno', 'Turn timings'),
     models: t('Modelos', 'Models'),
     effort: t('Esfuerzo del modelo', 'Model effort'),
     agents: t('Agentes', 'Agents'),
@@ -398,6 +401,7 @@ export function menu(
         agents: t('Perfiles del agente', 'Agent profiles'),
         mode: t('Chat, Agente o Auto', 'Chat, Agent or Auto'),
         repos: titles.repos,
+        timings: titles.timings,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -415,6 +419,36 @@ export function menu(
           action: { type: 'mode', value: mode },
         })
       break
+    case 'timings': {
+      const format = (ms: number) =>
+        ms < 1000 ? Math.round(ms) + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + 's' : duration(ms)
+      hint = t(
+        'Motor incluye modelo, red y preparación. Las herramientas paralelas cuentan una vez.',
+        'Engine includes model, network and setup. Parallel tools count once.',
+      )
+      for (const turn of [...s.history].reverse()) {
+        const time = turn.timing
+        if (!time || (!time.end && turn.interrupted)) continue
+        const { engine, tools, waiting } = breakdown(time)
+        choices.push({
+          name: format(engine + tools + waiting) + ' · ' + turn.prompt.slice(0, 68),
+          note: [
+            t('Motor ', 'Engine ') + format(engine),
+            t('Herramientas ', 'Tools ') + format(tools),
+            t('Espera ', 'Waiting ') + format(waiting),
+            time.first !== undefined ? t('Primer evento ', 'First event ') + format(time.first) : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        })
+      }
+      if (!choices.length)
+        hint = t(
+          'Envía un mensaje para medir el primer turno.',
+          'Send a message to time the first turn.',
+        )
+      break
+    }
     case 'delete': {
       const entry = s.sessions?.find((item) => item.id === target)
       choices.push({
