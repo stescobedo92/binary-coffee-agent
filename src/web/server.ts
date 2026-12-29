@@ -7,6 +7,8 @@ export function validAction(value: unknown): value is TabAction {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
   const a = value as Record<string, unknown>
   switch (a.type) {
+    case 'openProject':
+      return a.choice === 'trust' || a.choice === 'restricted' || a.choice === 'quit'
     case 'activate':
     case 'cancelAuth':
       return true

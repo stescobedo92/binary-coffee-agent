@@ -71,7 +71,29 @@
         </symbol>
       </defs>
     </svg>
-    <div class="frame">
+    <section id="startup" aria-labelledby="trustTitle" hidden>
+      <div class="start-meta flex">
+        <span class="start-project flex"></span>
+        <span class="space"></span>
+        <span>bncf <span id="startVersion"></span></span>
+      </div>
+      <div class="start-center">
+        <div class="start-logo" aria-hidden="true">
+          <span class="start-cup"></span>
+          <i>0</i><i>1</i><i>0</i>
+        </div>
+        <div class="start-brand">Binary Coffee</div>
+        <h1 id="trustTitle" role="status"></h1>
+        <div class="start-path flex">
+          <svg aria-hidden="true"><use href="#folder" /></svg><span id="trustPath"></span>
+        </div>
+        <p id="trustRoot" class="muted" hidden></p>
+        <p id="trustDetail"></p>
+        <div id="startChoices"></div>
+        <p id="trustScope"></p>
+      </div>
+    </section>
+    <div class="frame" hidden>
       <div class="terminal" id="shell">
         <header class="top">
           <h1 class="logo flex strong" aria-label="Binary Coffee" title="Binary Coffee · bncf">

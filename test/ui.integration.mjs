@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 
@@ -36,13 +36,20 @@ const browser = await chromium.launch({
   ignoreDefaultArgs: ['--hide-scrollbars'],
 })
 const errors = []
-async function run(dir, action, demo = true) {
+async function run(dir, action, demo = true, trust = false) {
   const cwd = join(home, dir, 'app')
   mkdirSync(cwd, { recursive: true })
   if (!existsSync(join(cwd, '.git')))
     execFileSync('git', ['init', '-q', '-b', 'main', cwd], { env, windowsHide: true, stdio: 'ignore' })
   if (dir === 'b')
     execFileSync('git', ['init', '-q', '-b', 'staging', join(cwd, 'api')], { env, windowsHide: true })
+  if (dir === 'project-mcp') {
+    const server = {
+      command: [exe, '--no-env-file', resolve('test/fixtures/mcp-server.mjs')],
+      environment: { COFFEE_ORIGIN: 'CostaRica' },
+    }
+    writeFileSync(join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { project_cafe: server } }))
+  }
   const proc = spawn(
     exe,
     [
@@ -53,6 +60,7 @@ async function run(dir, action, demo = true) {
       cwd,
       ...(dir === 'a' ? ['--lang', 'es', '--no-motion'] : []),
       ...(demo ? ['--demo'] : []),
+      ...(trust ? ['--trust-project'] : []),
     ],
     { env, stdio: ['ignore', 'pipe', 'pipe'] },
   )
@@ -70,7 +78,29 @@ async function run(dir, action, demo = true) {
     const url = address[0].toString().match(/http:\/\/127\.0\.0\.1:\d+\/#\S+/)?.[0]
     assert.ok(url)
     await page.goto(url)
+    await page.waitForSelector('#startup:not([hidden])')
+    assert.equal(await page.locator('#trustPath').innerText(), cwd)
+    assert.equal(await page.locator('#tabs [role=tab]').count(), 0)
+    assert.equal(
+      await page.locator('#trustTitle').textContent(),
+      dir === 'a' ? '¿Confías en esta carpeta?' : 'Do you trust this folder?',
+    )
+    const animating = await page
+      .locator('.start-logo')
+      .evaluate((el) => el.getAnimations({ subtree: true }).length > 0)
+    assert.equal(animating, dir !== 'a')
+    if (trust) {
+      assert.equal(await page.locator('#startChoices button:focus').getAttribute('data-choice'), 'trust')
+      await page.keyboard.press('y')
+    } else if (dir === 'b') {
+      await page.keyboard.press('ArrowUp')
+      assert.equal(await page.locator('#startChoices button:focus').getAttribute('data-choice'), 'trust')
+      await page.keyboard.press('Enter')
+    } else {
+      await page.locator('[data-choice=restricted]').click()
+    }
     await page.waitForSelector('#tabs [aria-selected=true]')
+    assert.equal(await page.locator('#startup').isVisible(), false)
     const active = async (id) => page.waitForSelector('#tab-' + id + '[aria-selected=true]')
     const snap = async (name) => {
       if (traces) await page.screenshot({ path: join(traces, name + '.png') })
@@ -208,6 +238,20 @@ async function testAgent() {
 
 try {
   await testAgent()
+  for (const allow of [true, false]) {
+    await run(
+      'project-mcp',
+      async (page) => {
+        await page.waitForSelector('#prompt:enabled')
+        const mcp = page.locator('#mcpList .service', { hasText: 'project_cafe' })
+        if (allow) await mcp.locator('.pos').waitFor()
+        else assert.equal(await mcp.count(), 0)
+      },
+      false,
+      allow,
+    )
+  }
+  console.log('PASS every launch asks, project stdio MCP starts only on trust')
   await run('a', async (p, active, snap) => {
     await p.keyboard.press('Control+n')
     await active(2)

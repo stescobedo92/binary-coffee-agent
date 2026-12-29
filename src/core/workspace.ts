@@ -8,10 +8,12 @@ import {
   type ProjectLocation,
 } from './engine'
 import type { WorkspaceStore } from './snapshot'
+import type { ProjectChoice, Startup } from './startup'
 import { Session, type Action, type State } from './session'
 import { preview, referencedPulls, type Checks, type Pull, type ReviewSource } from './review'
 
 export type TabAction =
+  | { type: 'openProject'; choice: ProjectChoice }
   | { type: 'activate' }
   | Exclude<Action, { type: 'reset' }>
   | { type: 'new' }
@@ -33,7 +35,7 @@ export interface Tabs {
   open: string[]
   sessions: SessionInfo[]
 }
-export type ViewState = State & Tabs
+export type ViewState = State & Tabs & { startup?: Startup }
 interface Entry {
   id: string
   session: Session
@@ -285,6 +287,7 @@ export class Workspace {
     // Reject stale actions sent while a client is switching tabs.
     if (source !== this.active || this.closed) return
     switch (action.type) {
+      case 'openProject':
       case 'activate':
         return
       case 'draft':
@@ -327,9 +330,10 @@ export class Workspace {
     }
     this.flush()
   }
-  async close() {
+  async close(save = true) {
     if (this.closed) return
-    this.flush()
+    if (save) this.flush()
+    else clearTimeout(this.timer)
     this.closed = true
     clearInterval(this.refreshTimer)
     this.stopWatching?.()

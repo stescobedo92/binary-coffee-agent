@@ -65,6 +65,8 @@ try {
   app = await openWindow(meta, child)
   const p = app.page
   p.setDefaultTimeout(16000)
+  await p.waitForSelector('#startup:not([hidden])')
+  await p.keyboard.press('r')
   await p.waitForSelector('#prompt:enabled')
   await p.waitForFunction(() => innerWidth === screen.width && innerHeight === screen.height)
   await p.locator('#billing').click()

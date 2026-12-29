@@ -2,7 +2,7 @@ import { openAuthorization } from './engines/browser'
 import { parseArgs } from 'node:util'
 import { basename, resolve, join } from 'node:path'
 import { homedir } from 'node:os'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { message, safeText, type Language } from './core/engine'
 import { git, projectRoot, prepareStorage } from './storage/project'
 import { observeRepositories } from './storage/repositories'
@@ -29,9 +29,12 @@ const help = `Binary Coffee CLI · bncf 0.1.0
   --demo            Offline demo with simulated edits
   --lang en|es      Language of the interface and replies (default en)
   --mode agent|chat|plan   Set the mode of the active session
-  --trust-project   Allow project OpenCode settings and MCP servers
+  --trust-project   Preselect trust at the startup prompt for this run
   --no-motion       Disable animations
   --version         Print version
+
+  Folder trust is requested on every launch. Only trusted projects load
+  project OpenCode settings and MCP servers. Use R to skip them or Esc to quit.
 
   Ctrl N   New session    Tab   Next tab    Ctrl W   Close tab
   Ctrl P   Commands    Shift Tab   Mode    Ctrl L   EN/ES
@@ -101,51 +104,70 @@ async function run() {
     return login(directory, lang, positionals[1], positionals[2])
   }
   if (positionals.length) throw Error(help)
-  const root = projectRoot(directory)
+  const folder = realpathSync.native(directory)
+  const root = projectRoot(folder)
   const files: string[] = []
+  const options = { directory: folder, personalMcp, trustProject: false }
   const initialMode = v.mode === 'chat' ? 'ask' : v.mode
-  function create(demo: boolean) {
-    const engine = demo
-      ? new DemoEngine()
-      : new OpenCodeEngine({ directory, personalMcp, trustProject: v['trust-project'] })
-    const workspace = safeText(basename(root) || root)
+  function prepare(workspaceApp: Workspace, demo: boolean) {
     files.splice(
       0,
       files.length,
       ...(demo
         ? demoFiles
-        : git(directory, 'ls-files', '-z', '--cached')
+        : git(folder, 'ls-files', '-z', '--cached')
             .split('\0')
             .filter((f) => f && safeText(f) === f)
             .slice(0, 5000)),
     )
-    const store = new ProjectStore(root, engine.name)
-    const workspaceApp = new Workspace(
-      engine,
-      { workspace, branch: '', path: safeText(directory) },
-      v.lang ? lang : undefined,
-      v.model ?? (demo ? demoModel : undefined),
-      store,
-      demo ? undefined : githubReviews(root),
-    )
-    workspaceApp.observeProject((update) => observeRepositories(root, directory, update))
+    workspaceApp.observeProject((update) => observeRepositories(root, folder, update))
     if (initialMode && !demo) void workspaceApp.dispatch({ type: 'mode', value: initialMode })
     return workspaceApp
   }
+  function create(demo: boolean) {
+    const engine = demo ? new DemoEngine() : new OpenCodeEngine(options)
+    const workspace = safeText(basename(root) || root)
+    return new Workspace(
+      engine,
+      { workspace, branch: '', path: safeText(folder) },
+      v.lang ? lang : undefined,
+      v.model ?? (demo ? demoModel : undefined),
+      new ProjectStore(root, engine.name),
+      demo ? undefined : githubReviews(root),
+    )
+  }
   const initial = create(!!v.demo)
+  let quit: () => void = () => void app.close().finally(() => process.exit(0))
   const app = new Application(
     initial,
-    v.demo ? () => create(false) : undefined,
+    v.demo ? () => prepare(create(false), false) : undefined,
     v.web ? undefined : openAuthorization,
+    {
+      info: {
+        directory: safeText(folder),
+        root: safeText(root),
+        branch: safeText(
+          (
+            git(root, 'symbolic-ref', '--short', '-q', 'HEAD') ||
+            git(root, 'rev-parse', '--short', 'HEAD')
+          ).trim(),
+        ),
+        preferTrust: !!v['trust-project'],
+        phase: 'ask',
+      },
+      open: async (trusted) => {
+        options.trustProject = trusted
+        prepare(initial, !!v.demo)
+        if (v.demo && !initial.restored) await seedDemo(initial)
+        else await initial.start()
+        if (v.demo && initialMode) await initial.dispatch({ type: 'mode', value: initialMode })
+      },
+      quit: () => {
+        setTimeout(() => quit(), 150)
+      },
+    },
   )
   const motion = !v['no-motion'] && !process.env.NO_MOTION
-  if (v.demo) {
-    if (initial.restored) await app.start()
-    else {
-      await seedDemo(initial)
-    }
-    if (initialMode) await initial.dispatch({ type: 'mode', value: initialMode })
-  }
   if (v.web) {
     const { serve } = await import('./web/server')
     const server = await serve(app, files, motion)
@@ -157,7 +179,7 @@ async function run() {
     }
     process.once('SIGINT', exit)
     process.once('SIGTERM', exit)
-    if (!v.demo) await app.start()
+    quit = () => void exit()
     return
   }
   const openAuth = () => void app.openAuth()
@@ -165,7 +187,6 @@ async function run() {
     if (message === 'open-auth') openAuth()
   }
   process.on('message', retryAuth)
-  if (!v.demo) void app.start()
   if (!v.native && !v.terminal && !v.inline && v.fullscreen && process.send && process.connected) {
     const { serve } = await import('./web/server')
     const server = await serve(app, files, motion)
@@ -204,6 +225,7 @@ async function run() {
     consoleMode: 'disabled',
   })
   const exit = () => renderer.destroy()
+  quit = exit
   process.once('SIGTERM', exit)
   let server: Awaited<ReturnType<typeof import('./web/server').serve>> | undefined
   let surface: Awaited<ReturnType<typeof attachSurface>>

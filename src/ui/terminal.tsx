@@ -48,7 +48,7 @@ import {
 } from './menu'
 import { pixels } from './icons'
 
-const dark = {
+export const dark = {
   bg: '#121514',
   side: '#161918',
   panel: '#1c211f',

@@ -95,9 +95,9 @@ export function connectSurface(child) {
     page.on('crash', stop)
 
     await page.goto(url, { timeout: 8000 })
-    await page.waitForSelector('#tabs [aria-selected=true]', { timeout: 8000 })
+    await page.waitForSelector('#startup:not([hidden]), #tabs [aria-selected=true]', { timeout: 8000 })
     await page.exposeFunction('refreshTerminal', schedule)
-    await page.evaluate(async () => {
+    await page.evaluate(async (motion) => {
       await document.fonts.ready
       await Promise.all(Array.from(document.images, (i) => i.decode().catch(() => {})))
       let frame
@@ -116,7 +116,16 @@ export function connectSurface(child) {
       })
       for (const name of ['scroll', 'input', 'focusin', 'focusout', 'load'])
         document.addEventListener(name, notify, true)
-    })
+      // CSS animation frames do not trigger DOM mutations. Only the launch
+      // animation needs faster refreshes than the small composer icon.
+      const startup = document.querySelector('#startup')
+      if (motion && startup && !startup.hidden) {
+        const refresh = setInterval(() => {
+          if (startup.hidden) clearInterval(refresh)
+          else notify()
+        }, 100)
+      }
+    }, motion)
     if (motion) steam = setInterval(schedule, 380)
   }
   async function handle(input) {

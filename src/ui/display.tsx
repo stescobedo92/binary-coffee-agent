@@ -1,6 +1,7 @@
-import { Show, createSignal } from 'solid-js'
+import { Show, createSignal, onCleanup } from 'solid-js'
 import { Surface, type Bridge } from './surface'
 import { Terminal } from './terminal'
+import { StartScreen } from './startup'
 import type { Client } from '../core/application'
 
 export function Display(props: {
@@ -13,6 +14,14 @@ export function Display(props: {
   stop: () => void
 }) {
   const [graphical, set] = createSignal(!!props.surface)
+  const [startup, setStartup] = createSignal(props.app.state.startup)
+  if (startup()) {
+    const off = props.app.subscribe(() => {
+      setStartup(props.app.state.startup)
+      if (!startup()) off()
+    })
+    onCleanup(off)
+  }
   const fallback = () => {
     set(false)
     props.stop()
@@ -21,16 +30,15 @@ export function Display(props: {
     <Show
       when={graphical()}
       fallback={
-        <Terminal
-          app={props.app}
-          files={props.files}
-          motion={props.motion}
-          exit={props.exit}
-          openAuth={props.openAuth}
-        />
+        <Show when={startup()} fallback={<Terminal {...props} />}>
+          {(info) => (
+            <StartScreen app={props.app} info={info()} motion={props.motion} exit={props.exit} />
+          )}
+        </Show>
       }
     >
       <Surface
+        startup={() => !!startup()}
         child={props.surface!.bridge}
         first={props.surface!.frame}
         exit={props.exit}

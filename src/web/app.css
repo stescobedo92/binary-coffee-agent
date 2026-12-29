@@ -1527,6 +1527,218 @@ dialog::backdrop {
   --bc-icon: url('/brand.png');
 }
 
+/* The folder prompt occupies the same viewport as the conversation. */
+#startup {
+  height: 100dvh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 26px;
+  font-size: 14px;
+}
+.start-meta {
+  color: var(--quiet);
+  font-size: 13px;
+  gap: 16px;
+  flex: none;
+}
+.start-meta > :last-child {
+  white-space: nowrap;
+}
+.start-project {
+  min-width: 0;
+  gap: 9px;
+}
+.start-project > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.start-project > svg:nth-of-type(2) {
+  margin-left: 6px;
+}
+.start-center {
+  text-align: center;
+  width: min(100%, 760px);
+  margin: auto;
+  padding: 30px 0 52px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.start-logo {
+  width: clamp(112px, 20vh, 194px);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  position: relative;
+}
+.start-cup {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--accent) 1.35px, transparent 1.65px) center / 4px 4px;
+  mask: var(--bc-icon) center / contain no-repeat;
+}
+.start-cup::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--link) 1.35px, transparent 1.65px) center / 4px 4px;
+  mask: linear-gradient(transparent 30%, #000 50%, transparent 70%) center 100% / 100% 300%;
+  opacity: 0;
+}
+.start-logo i {
+  position: absolute;
+  font: 600 0.8em var(--mono);
+  top: 6%;
+  left: 44%;
+  color: var(--accent);
+  opacity: 0;
+}
+.start-logo i:nth-of-type(2) {
+  left: 52%;
+  color: var(--link);
+}
+.start-logo i:nth-of-type(3) {
+  left: 59%;
+}
+.start-brand {
+  color: var(--hi);
+  font-weight: 700;
+  font-size: 20px;
+  margin: 14px 0 29px;
+}
+#trustTitle {
+  font-weight: 600;
+  font-size: 16px;
+  color: var(--txt);
+}
+.start-path {
+  justify-content: center;
+  color: var(--link);
+  margin: 7px 0 4px;
+  gap: 9px;
+}
+#trustPath {
+  user-select: text;
+  white-space: pre-wrap;
+}
+#trustDetail {
+  max-width: 57ch;
+  margin: 18px auto 0;
+}
+#trustRoot,
+#trustScope {
+  font-size: 12px;
+  color: var(--quiet);
+}
+#startChoices {
+  width: min(100%, 344px);
+  margin: 22px auto 18px;
+  display: grid;
+  gap: 4px;
+}
+#startChoices button {
+  width: 100%;
+  padding: 8px 13px;
+  border-left: 2px solid transparent;
+  gap: 9px;
+  color: var(--txt);
+  border-radius: 0 4px 4px 0;
+}
+#startChoices kbd {
+  color: var(--dim);
+  border: 1px solid var(--rule);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+#startChoices .marker {
+  color: transparent;
+  font-weight: 700;
+}
+#startChoices button:focus {
+  outline: none;
+  border-color: var(--rail);
+  color: var(--hi);
+  background: var(--panel);
+}
+#startChoices :focus .marker,
+#startChoices :focus kbd,
+#startChoices button:hover kbd {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-motion) .start-cup::after {
+    animation: cup-highlight 3.4s ease-in-out infinite;
+  }
+  body:not(.no-motion) .start-logo i {
+    animation: coffee-steam 2.45s ease-out infinite;
+  }
+  body:not(.no-motion) .start-logo i:nth-of-type(2) {
+    animation-delay: -1.6s;
+  }
+  body:not(.no-motion) .start-logo i:nth-of-type(3) {
+    animation-delay: -0.8s;
+  }
+}
+@keyframes coffee-steam {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  25% {
+    opacity: 0.92;
+    transform: translate(-3px, -9px);
+  }
+  64% {
+    opacity: 0.55;
+    transform: translate(4px, -27px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-2px, -40px);
+  }
+}
+@keyframes cup-highlight {
+  0% {
+    mask-position: center 100%;
+    opacity: 0;
+  }
+  30%,
+  52% {
+    opacity: 0.82;
+  }
+  82%,
+  100% {
+    mask-position: center 0%;
+    opacity: 0;
+  }
+}
+@media (max-height: 660px), (max-width: 530px) {
+  #startup {
+    padding: 10px 14px;
+    font-size: 13px;
+  }
+  .start-center {
+    padding: 14px 0 8px;
+  }
+  .start-logo {
+    width: clamp(64px, 16vh, 105px);
+  }
+  .start-brand {
+    font-size: 17px;
+    margin: 6px 0 12px;
+  }
+  #trustDetail {
+    margin-top: 8px;
+  }
+  #startChoices {
+    margin-block: 10px;
+    gap: 2px;
+  }
+  #startChoices button {
+    padding-block: 5px;
+  }
+}
+
 #log {
   overflow-wrap: anywhere;
 }

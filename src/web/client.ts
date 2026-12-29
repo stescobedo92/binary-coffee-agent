@@ -4,6 +4,8 @@ import { ago, checkLabel, grouped, groupLabel, groupOf } from '../core/review'
 import { localizedView } from '../engines/demo'
 import { lines, splitRows, type SplitLine } from '../ui/diff'
 import { connect } from './transport'
+import { startupKey, startupText, type ProjectChoice } from '../core/startup'
+import { version } from '../../package.json'
 import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from '../core/workspace'
 import type { Change, Model, Task } from '../core/engine'
 import {
@@ -41,6 +43,8 @@ const dialog = el<HTMLDialogElement>('picker')
 const query = el<HTMLInputElement>('query')
 const log = el('log')
 const shell = el('shell')
+const startup = el('startup')
+const workspaceFrame = shell.parentElement!
 const small = matchMedia('(max-width:960px)')
 const transport = connect()
 let state: ViewState
@@ -95,7 +99,7 @@ async function requestAuth(action: Extract<TabAction, { type: 'auth' }>) {
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 async function saveDraft() {
   clearTimeout(draftTimer)
-  if (!state || state.loading || state.busy || state.draft === input.value) return
+  if (!state || state.startup || state.loading || state.busy || state.draft === input.value) return
   const text = input.value
   const source = state.active
   await transport.snapshot(rev, source, { type: 'draft', text })
@@ -1172,7 +1176,50 @@ function drawQuestions() {
   send.onclick = () => void settle(false)
   skip.onclick = () => void settle(true)
 }
+function chooseProject(choice: ProjectChoice) {
+  if (state.startup?.phase !== 'ask') return
+  state.startup.phase = choice === 'quit' ? 'closed' : 'opening'
+  drawStartup()
+  void sync({ type: 'openProject', choice })
+}
+function drawStartup() {
+  const info = state.startup!
+  const language = startupText(state.lang)
+  document.documentElement.lang = state.lang
+  const ask = info.phase === 'ask'
+  el('startVersion').textContent = 'v' + version
+  startup
+    .querySelector('.start-project')!
+    .replaceChildren(
+      symbolIcon('repository'),
+      span('', state.workspace),
+      ...(info.branch ? [symbolIcon('branch'), span('link', info.branch)] : []),
+    )
+  el('trustTitle').textContent = ask
+    ? language.heading
+    : info.phase === 'opening'
+      ? language.opening + '…'
+      : language.closed
+  el('trustPath').textContent = info.directory
+  el('trustRoot').hidden = info.directory === info.root
+  el('trustRoot').textContent = language.root + ' · ' + info.root
+  el('trustDetail').textContent = language.detail
+  el('trustScope').textContent = language.scope
+  for (const id of ['trustDetail', 'trustScope', 'startChoices']) el(id).hidden = !ask
+  if (!ask) return
+  const choices = language.choices.map(({ id, label, key }) => {
+    const button = node('button', '', span('marker', '›'), label, space(), node('kbd', '', key))
+    button.dataset.choice = id
+    button.onclick = () => chooseProject(id)
+    return button
+  })
+  el('startChoices').replaceChildren(...choices)
+  choices[info.preferTrust ? 0 : 1]!.focus({ preventScroll: true })
+}
 function draw() {
+  startup.hidden = !state.startup
+  workspaceFrame.hidden = !!state.startup
+  if (state.startup) return drawStartup()
   translate()
   progress()
   navigation()
@@ -1230,7 +1277,7 @@ async function sync(action?: TabAction) {
     const data = await transport.snapshot(rev, state?.active ?? '', action)
     if (!data || data.revision < rev) return
     const upgrading = state && state.engine !== data.state.engine
-    const first = !state || upgrading
+    const first = !state || upgrading || !!state.startup
     const switched = state && state.active !== data.state.active
     const newTurn = !first && !switched && data.state.history.length > state.history.length
     if (upgrading) {
@@ -1258,8 +1305,10 @@ async function sync(action?: TabAction) {
     if (signedIn && dialog.open && current === 'connect') command('models')
     if (switched) log.scrollTop = offsets.get(state.active) ?? log.scrollHeight
     else if (newTurn) log.scrollTop = log.scrollHeight
-    if (focus && !dialog.open && !boardOpen() && !input.disabled) input.focus()
+    if (!state.startup && (focus || first) && !dialog.open && !boardOpen() && !input.disabled)
+      input.focus()
   } catch {
+    if (state?.startup) el('trustTitle').textContent = t('Sesión desconectada', 'Disconnected')
     el('status').textContent = state?.lang === 'es' ? 'Sesión desconectada' : 'Disconnected'
     if (dialog.open)
       el('hint').textContent = state?.lang === 'es' ? 'Sesión desconectada' : 'Disconnected'
@@ -1468,6 +1517,18 @@ dialog.onclose = () => {
 document.addEventListener('keydown', (e) => {
   if (!state || e.isComposing) return
   const key = e.key
+  if (state.startup) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || state.startup.phase !== 'ask') return
+    const choice = startupKey(key, state.lang)
+    if (choice) chooseProject(choice)
+    else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      const items = Array.from(el('startChoices').querySelectorAll('button'))
+      const i = items.findIndex((item) => item === document.activeElement)
+      items[(i + items.length + (key === 'ArrowDown' ? 1 : -1)) % items.length]?.focus()
+    } else return
+    e.preventDefault()
+    return
+  }
   if (!dialog.open && boardOpen() && key === 'Escape') {
     e.preventDefault()
     toggleBoard(false)
@@ -1546,6 +1607,13 @@ async function watch() {
     pending = false
   }
   if (transport.live)
-    setTimeout(watch, state?.busy || state?.loading || state?.authBusy || state?.auth ? 110 : 750)
+    setTimeout(
+      watch,
+      state?.startup?.phase === 'ask'
+        ? 750
+        : state?.busy || state?.loading || state?.authBusy || state?.auth
+          ? 110
+          : 750,
+    )
 }
 void watch()

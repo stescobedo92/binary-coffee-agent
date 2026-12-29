@@ -67,9 +67,13 @@ const keys: Record<string, string> = {
   pageup: 'PageUp',
   pagedown: 'PageDown',
 }
-export function keyMessage(e: Pick<KeyEvent, 'name' | 'ctrl' | 'shift' | 'meta' | 'sequence'>) {
+export function keyMessage(
+  e: Pick<KeyEvent, 'name' | 'ctrl' | 'shift' | 'meta' | 'sequence'>,
+  startup = false,
+) {
   if (!keys[e.name] && !e.ctrl && !e.meta && e.sequence && !/[\x00-\x1f\x7f]/.test(e.sequence)) {
-    if (e.sequence === '/' || e.sequence === '@') return { type: 'key', key: e.sequence }
+    if (e.sequence === '/' || e.sequence === '@' || (startup && /^[ysrn]$/i.test(e.sequence)))
+      return { type: 'key', key: e.sequence }
     return { type: 'insert', text: e.sequence }
   }
   const key = keys[e.name] ?? e.name
@@ -82,6 +86,7 @@ export function keyMessage(e: Pick<KeyEvent, 'name' | 'ctrl' | 'shift' | 'meta' 
 export function Surface(props: {
   first: Buffer
   child: Bridge
+  startup: () => boolean
   exit: () => void
   fallback: () => void
 }) {
@@ -123,7 +128,7 @@ export function Surface(props: {
       send({ type: 'flush' })
       return
     }
-    send(keyMessage(e))
+    send(keyMessage(e, props.startup()))
   })
   usePaste((e) => {
     e.preventDefault()

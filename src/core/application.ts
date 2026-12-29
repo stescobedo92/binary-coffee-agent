@@ -1,4 +1,5 @@
 import { type Workspace, type TabAction, type ViewState } from './workspace'
+import type { Startup } from './startup'
 
 export type Client = Pick<Workspace, 'state' | 'dispatch' | 'subscribe' | 'setDraft'>
 
@@ -9,15 +10,27 @@ export class Application implements Client {
   private off: () => void
   private challenge?: string
   private browser?: ViewState['browser']
+  private startup?: Startup
   constructor(
     private workspace: Workspace,
     private activate?: () => Workspace,
     private launch?: (url: string) => Promise<boolean>,
+    private project?: {
+      info: Startup
+      open: (trusted: boolean) => Promise<void>
+      quit: () => void
+    },
   ) {
+    this.startup = project?.info
     this.off = workspace.subscribe(() => this.changed())
   }
   get state(): ViewState {
-    return { ...this.workspace.state, canActivate: !!this.activate, browser: this.browser }
+    return {
+      ...this.workspace.state,
+      startup: this.startup,
+      canActivate: !!this.activate,
+      browser: this.browser,
+    }
   }
   private changed() {
     if (this.launch) {
@@ -48,9 +61,34 @@ export class Application implements Client {
     return () => this.listeners.delete(listener)
   }
   setDraft(value: string, source?: string) {
-    this.workspace.setDraft(value, source)
+    if (!this.startup) this.workspace.setDraft(value, source)
   }
   async dispatch(action: TabAction, source?: string) {
+    if (this.startup) {
+      if (
+        !this.project ||
+        action.type !== 'openProject' ||
+        this.startup.phase !== 'ask' ||
+        (source && source !== this.state.active)
+      )
+        return
+      if (action.choice === 'quit') {
+        this.startup = { ...this.startup, phase: 'closed' }
+        this.publish()
+        this.project.quit()
+        return
+      }
+      this.startup = { ...this.startup, phase: 'opening' }
+      this.publish()
+      try {
+        await this.project.open(action.choice === 'trust')
+      } finally {
+        this.startup = undefined
+        this.project = undefined
+        this.publish()
+      }
+      return
+    }
     if (action.type !== 'activate') return this.workspace.dispatch(action, source)
     if (!this.activate || (source && this.state.active !== source)) return
     const previous = this.workspace
@@ -63,12 +101,13 @@ export class Application implements Client {
     await Promise.all([live.start(), previous.close()])
   }
   start() {
+    if (this.startup) return Promise.resolve()
     return this.workspace.start()
   }
   close() {
     this.off()
     this.challenge = undefined
     this.listeners.clear()
-    return this.workspace.close()
+    return this.workspace.close(!this.startup || this.startup.phase === 'opening')
   }
 }

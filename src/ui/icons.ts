@@ -4,6 +4,43 @@ import { Resvg } from '@resvg/resvg-js'
 
 const root = join(import.meta.dir, '..', '..')
 export const brand = readFileSync(join(root, 'assets', 'binarycoffee.png'))
+const dotted = new Map<number, string>()
+
+// Each terminal cell is a two-by-four dot grid. Use the same logo alpha
+// as the graphical view so the mark needs no font or graphics protocol.
+export function dottedBrand(rows: number) {
+  const cached = dotted.get(rows)
+  if (cached) return cached
+  const cols = Math.round(rows * 2.2)
+  const width = cols * 2
+  const height = rows * 4
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="' +
+    width +
+    '" height="' +
+    height +
+    '"><image width="100%" height="100%" preserveAspectRatio="none" xlink:href="data:image/png;base64,' +
+    brand.toString('base64') +
+    '"/></svg>'
+  const pixels = new Resvg(svg, { font: { loadSystemFonts: false } }).render().pixels
+  const bits = [1, 8, 2, 16, 4, 32, 64, 128]
+  const lines = []
+  for (let y = 0; y < height; y += 4) {
+    let line = ''
+    for (let x = 0; x < width; x += 2) {
+      let dots = 0
+      for (const [n, bit] of bits.entries()) {
+        const i = (y + (n >> 1)) * width + x + (n & 1)
+        if (pixels[i * 4 + 3]! >= 64) dots |= bit
+      }
+      line += String.fromCharCode(0x2800 + dots)
+    }
+    lines.push(line)
+  }
+  const result = lines.join('\n')
+  dotted.set(rows, result)
+  return result
+}
 const iconRoot = join(root, 'node_modules', '@lobehub', 'icons-static-svg', 'icons')
 const symbols = new Map(
   Array.from(

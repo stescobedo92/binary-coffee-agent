@@ -33,7 +33,7 @@ export async function openWindow({ url, motion }, child) {
       })
     })
     await page.goto(url, { timeout: 9000 })
-    await page.waitForSelector('#tabs [aria-selected=true]', { timeout: 9000 })
+    await page.waitForSelector('#startup:not([hidden]), #tabs [aria-selected=true]', { timeout: 9000 })
     const cdp = await context.newCDPSession(page)
     const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget')
     if (bounds.windowState !== 'fullscreen') {
