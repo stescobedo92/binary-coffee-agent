@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { applyPatch, createPatch } from 'diff'
+import { applyPatch, createPatch, diffLines } from 'diff'
+import type { EditReview } from '../core/continuity'
+import { safeText } from '../core/engine'
 import type { Change, Checkpoint } from '../core/engine'
 import { localPath } from '../engines/auto'
 
@@ -89,5 +91,108 @@ export function restoreFile(root: string, point: Checkpoint, inverse: string) {
     }
   } catch {
     return false
+  }
+}
+
+// Rebuild from server-held inverses. The client may only select line IDs.
+// Each file uses the latest contiguous chain since the last accepted edit.
+export function reviewEdits(
+  root: string,
+  items: { point: Checkpoint; inverse: string }[],
+  rejected?: number[],
+) {
+  try {
+    const first = items[0]?.point
+    if (!first || first.undone || first.reviewed) return
+    const file = first.file
+    const original = read(root, file)
+    if (original === null || digest(original) !== first.after) return
+    let before: string | null = original
+    const used: string[] = []
+    for (const { point, inverse } of items) {
+      if (
+        point.file !== file ||
+        point.reviewed ||
+        point.undone ||
+        before === null ||
+        point.after !== digest(before)
+      )
+        break
+      const value = applyPatch(before, inverse)
+      if (value === false || (point.before === null ? value !== '' : digest(value) !== point.before))
+        return
+      before = point.before === null ? null : value
+      used.push(point.id)
+    }
+    const chunks = diffLines(before ?? '', original, { timeout: 150 })
+    if (!chunks || !used.length) return
+    const preview: EditReview = { id: first.id, file, lines: [], count: 0, rejected: [] }
+    const discard = new Set(rejected)
+    let block = 0,
+      number = 0,
+      result = '',
+      additions = 0,
+      deletions = 0
+    for (const part of chunks) {
+      const kind = part.added ? '+' : part.removed ? '-' : ' '
+      const lines = part.value.match(/[^\n]*\n|[^\n]+$/g) ?? []
+      if ((kind === ' ' && lines.length > 6) || (!block && kind !== ' ')) block++
+      for (let n = 0; n < lines.length; n++) {
+        const text = lines[n]!
+        const id = kind === ' ' ? undefined : preview.count++
+        const reject = id !== undefined && discard.has(id)
+        if (kind === ' ' || (kind === '+' && !reject) || (kind === '-' && reject)) result += text
+        if (kind === '+' && !reject) additions++
+        if (kind === '-' && !reject) deletions++
+        if (kind !== '-') number++
+        if (kind === ' ' && n >= 3 && n < lines.length - 3) continue
+        if (preview.lines.length >= 8000 || text.length > 16000) return
+        preview.lines.push({ kind, id, text: safeText(text.replace(/\r?\n$/, '')), block, line: number })
+      }
+    }
+    if (!rejected) return { preview, used }
+    if (
+      discard.size !== rejected.length ||
+      rejected.some((i) => !Number.isInteger(i) || i < 0 || i >= preview.count)
+    )
+      return
+    const remove = before === null && discard.size === preview.count
+    const keep = !remove && result !== before
+    const patch = createPatch(file, before ?? '', result, undefined, undefined, { timeout: 150 })
+    const inverse = createPatch(file, result, before ?? '', undefined, undefined, { timeout: 150 })
+    if (!patch || !inverse || (keep && applyPatch(result, inverse) !== (before ?? ''))) return
+    const path = join(root, file)
+    if (remove) {
+      if (read(root, file) !== original) return
+      unlinkSync(path)
+    } else if (result !== original) {
+      const tmp = join(dirname(path), '.bncf-' + randomUUID() + '.tmp')
+      writeFileSync(tmp, result, { flag: 'wx', mode: lstatSync(path).mode & 0o777 })
+      try {
+        if (read(root, file) !== original) return
+        renameSync(tmp, path)
+      } finally {
+        if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp)
+      }
+    }
+    return {
+      preview,
+      used,
+      result: keep
+        ? {
+            point: {
+              id: randomUUID(),
+              file,
+              before: before === null ? null : digest(before),
+              after: digest(result),
+              reviewed: true,
+            },
+            inverse,
+            change: { file, patch: safeText(patch), additions, deletions },
+          }
+        : undefined,
+    }
+  } catch {
+    return
   }
 }

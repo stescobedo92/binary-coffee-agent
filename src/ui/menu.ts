@@ -1,4 +1,5 @@
 import { identity } from '../core/identity'
+import { continuityMenu, continuityTitles } from './continuity'
 import { panels, menus, categories, expandWorkflow, builtin } from '../core/project-tools'
 import { breakdown } from '../core/timing'
 import {
@@ -328,7 +329,7 @@ export function commandWithArgs(s: State, query: string) {
   const name = /^\/?([\w-]+)\s+\S/.exec(query)?.[1]
   return (
     !!name &&
-    (['team', 'workflows', 'schedule', 'memory'].includes(name) ||
+    (['team', 'workflows', 'schedule', 'memory', 'index', 'debug'].includes(name) ||
       s.options?.workflows.some((w) => w.name === name))
   )
 }
@@ -407,6 +408,7 @@ export function menu(
   const t = tr(s)
   const titles = {
     ...panelTitles(t),
+    ...continuityTitles(t),
     sessions: t('Sesiones', 'Sessions'),
     delete: t('¿Eliminar esta sesión?', 'Delete this session?'),
     repos: t('Repositorios y ramas', 'Repositories and branches'),
@@ -449,6 +451,7 @@ export function menu(
         verify: titles.verify,
         settings: titles.settings,
         ...(s.options ? panelTitles(t) : {}),
+        ...(s.options ? continuityTitles(t) : { resume: titles.resume, compact: titles.compact }),
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -472,10 +475,22 @@ export function menu(
       hint = s.path ?? s.workspace
       for (const name of ['timings', 'checkpoints', 'worktree', 'team', 'verify'] as const)
         choices.push({ name: titles[name], note: '/' + name, command: name })
-      if (s.options)
+      if (s.options) {
+        for (const [name, label] of Object.entries(continuityTitles(t)))
+          choices.push({ name: label, note: '/' + name, command: name })
         for (const name of panels) choices.push({ name: titles[name], note: '/' + name, command: name })
+      }
       break
     }
+    case 'index':
+    case 'rules':
+    case 'changes':
+    case 'debug':
+    case 'resume':
+    case 'compact':
+    case 'fallback':
+      hint = continuityMenu(s, view, choices)
+      break
     case 'github':
     case 'preview':
       hint = t('Abre la vista gráfica o bncf --web.', 'Open the graphical view or bncf --web.')
@@ -606,6 +621,7 @@ export function menu(
           active: (s.verification ?? 'off') === value,
           action: { type: 'verification', value },
         })
+      if (s.options) choices.push({ name: titles.debug, note: '/debug', command: 'debug' })
       if (s.changes.length) {
         for (const value of ['tests', 'review', 'both'] as const)
           choices.push({
@@ -914,6 +930,8 @@ export function menu(
           active: s.mode === mode,
           action: { type: 'mode', value: mode },
         })
+      if (view === 'permissions' && s.options)
+        choices.push({ name: titles.rules, note: '/rules', command: 'rules' })
       break
     }
     case 'skills':
@@ -1102,6 +1120,9 @@ export function parse(s: State, raw: string): TabAction | string {
     return { type: 'mode', value: text === '/chat' ? 'ask' : text.slice(1) }
   if (text.startsWith('/effort ')) return { type: 'effort', value: text.slice(8).trim() }
   if (text.startsWith('/team ')) return { type: 'team', goal: text.slice(6).trim() }
+  if (s.options && text.startsWith('/index '))
+    return { type: 'symbols', query: text.slice(7).trim().slice(0, 200) }
+  if (s.options && text.startsWith('/debug ')) return { type: 'debug', file: text.slice(7).trim() }
   if (text.startsWith('/')) {
     const name = text.slice(1).split(/\s+/)[0]!
     const opts = s.options

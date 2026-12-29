@@ -5,6 +5,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { strict as assert } from 'node:assert'
 import { OpenCodeEngine } from '../src/engines/opencode'
 import { Session } from '../src/core/session'
+import { emptyOptions } from '../src/core/project-tools'
 import { Workspace } from '../src/core/workspace'
 import { serve } from '../src/web/server'
 
@@ -18,6 +19,9 @@ for (const k of Object.keys(process.env)) {
 for (const k of [
   'USERPROFILE',
   'HOME',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
   'XDG_CONFIG_HOME',
   'XDG_DATA_HOME',
   'XDG_CACHE_HOME',
@@ -32,6 +36,7 @@ const requests: string[] = []
 const target = join(dir, 'hello.txt')
 await Bun.write(target, 'one\n')
 let edit = false
+let repeatedReads = 0
 let brew = false
 let brewResult = false
 let nextTool: { name: string; args: object } | undefined
@@ -75,6 +80,21 @@ const server = Bun.serve({
     )
       priorContextSeen = true
     requests.push(model)
+    if (model === 'limited')
+      return Response.json(
+        {
+          error: {
+            message: 'insufficient_quota',
+            type: 'insufficient_quota',
+            code: 'insufficient_quota',
+          },
+        },
+        { status: 402 },
+      )
+    if (repeatedReads > 0) {
+      repeatedReads--
+      nextTool = { name: 'read', args: { path: target } }
+    }
     const body = JSON.stringify(messages)
     progressRule = body.includes('Do not repeat or paraphrase a plan')
     if (body.includes('image_url') && body.includes('data:image/png;base64,')) imageSeen = true
@@ -213,8 +233,16 @@ const engineOptions = {
           models: {
             bean: { name: 'Bean', variants: [{ id: 'high', headers: { 'x-coffee-effort': 'high' } }] },
             coffee: { name: 'Coffee' },
+            limited: { name: 'Limited' },
             'grok-test': { name: 'Grok' },
           },
+        },
+        rescue: {
+          name: 'Rescue',
+          env: ['BNCF_TEST_RESCUE_KEY'],
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: server.url.href + 'v1' },
+          models: { latte: { name: 'Latte' } },
         },
       },
     },
@@ -222,6 +250,7 @@ const engineOptions = {
 }
 const engine = new OpenCodeEngine(engineOptions)
 const app = new Session(engine, { workspace: dir, branch: '' }, 'es', 'localtest/bean')
+app.projectOptions = emptyOptions
 async function exerciseAgentUI() {
   const root = projectRoot(dir)
   const workspace = new Workspace(
@@ -339,6 +368,7 @@ try {
   assert.equal(tool?.name, 'cafe_brew_espresso')
   assert.equal(tool?.status, 'running')
   assert(mcpRequest, 'MCP permission required before execution')
+  assert.equal(mcpRequest.rule?.kind, 'tool', mcpRequest.action)
   await app.dispatch({ type: 'send', text: 'Summarize the result' })
   assert.equal(app.state.queued.length, 1)
   assert.equal(app.state.history.at(-1)?.prompt, 'Brew a coffee')
@@ -412,6 +442,7 @@ try {
     assert.equal(await Bun.file(target).text(), 'one\n')
     const permission = app.state.permissions[0]!
     assert.equal(permission?.action, 'edit')
+    assert.equal(permission.rule?.kind, 'edit')
     assert.equal(app.state.history.at(-1)?.tasks.at(-1)?.detail, target)
     assert.match(permission.files?.[0]?.patch ?? '', /-one\n\+two/)
     assert.equal(visibleDuringTurn, false)
@@ -430,7 +461,62 @@ try {
   assert.equal(app.state.changes[0], editTurn.changes?.[0])
   assert.match(editTurn.changes?.[0]?.patch ?? '', /-one\n\+two/)
   console.log('OK · edit stays on its originating turn after a follow-up')
-  await Bun.write(target, 'one\n')
+  const point = editTurn.checkpoints?.[0]
+  assert(point)
+  await app.dispatch({ type: 'inspectEdit', id: point.id })
+  assert.equal(app.state.review?.count, 2)
+  await app.dispatch({ type: 'toggleLine', id: point.id, line: 0, group: 'block' })
+  await app.dispatch({
+    type: 'decideEdit',
+    id: point.id,
+    confirmed: true,
+    rejected: app.state.review!.rejected,
+  })
+  assert.equal(await Bun.file(target).text(), 'one\n')
+  assert.equal(app.state.changes.length, 0)
+  for (const n of [1, 2]) {
+    nextTool = { name: 'read', args: { path: target } }
+    await app.dispatch({ type: 'send', text: 'Read hello.txt' })
+    await until(() => !app.state.busy || !!app.state.permissions.length)
+    if (n === 1) {
+      const permission = app.state.permissions[0]!
+      assert.equal(permission?.rule?.kind, 'read')
+      await app.dispatch({ type: 'reply', id: permission.id, allow: true, remember: 'session' })
+      await until(() => !app.state.busy)
+    }
+    assert.equal(app.state.permissions.length, 0)
+    assert.equal(app.state.history.at(-1)?.tasks.at(-1)?.status, 'done')
+  }
+  repeatedReads = 3
+  await app.dispatch({ type: 'send', text: 'Read the same file repeatedly' })
+  await until(() => !app.state.busy)
+  assert.match(app.state.history.at(-1)?.notice ?? '', /Repeated results/)
+  nextTool = { name: 'shell', args: { command: 'node --version' } }
+  await app.dispatch({ type: 'send', text: 'Command rule' })
+  await until(() => !app.state.busy || !!app.state.permissions.length)
+  const request = app.state.permissions[0]!
+  assert.equal(
+    request?.rule?.kind,
+    'command',
+    JSON.stringify({ request, tasks: app.state.history.at(-1)?.tasks }),
+  )
+  await app.dispatch({ type: 'reply', id: request.id, allow: false })
+  await until(() => !app.state.busy)
+  console.log('OK · SDK loop guard, edit review, directory permission reuse and command rule')
+  const rescue = app.state.connections.find((c) => c.provider === 'rescue' && c.kind === 'key')!
+  await app.dispatch({ type: 'auth', id: rescue.id })
+  await app.dispatch({ type: 'auth', id: rescue.id, secret: 'fake-local-only' })
+  await until(() => app.state.models.some((m) => m.provider === 'rescue'))
+  await app.dispatch({ type: 'model', value: 'localtest/limited' })
+  await app.dispatch({ type: 'fallback', value: 'rescue/latte', confirmed: true })
+  await app.dispatch({ type: 'send', text: 'Fallback check' })
+  await until(() => !app.state.busy)
+  assert.equal(app.state.history.at(-1)?.model.provider, 'rescue')
+  assert.equal(app.state.history.at(-1)?.text, 'Hola café')
+  assert.deepEqual(requests.slice(-2), ['limited', 'latte'])
+  await app.dispatch({ type: 'fallback', value: '', confirmed: true })
+  await app.dispatch({ type: 'model', value: 'localtest/coffee' })
+  console.log('OK · authorized fallback after provider quota error')
   await app.dispatch({ type: 'mode', value: 'auto' })
   nextTool = { name: 'todowrite', args: { todos: [todo] } }
   await app.dispatch({ type: 'send', text: 'Update the task' })
@@ -514,6 +600,26 @@ try {
   } finally {
     await deleted.close()
   }
+  const interrupted = new Session(engine.fork(), { workspace: dir, branch: '' }, 'en', undefined, {
+    ...app.snapshot('2', false),
+    reference: removedReference,
+    interrupted: true,
+  })
+  try {
+    await interrupted.start()
+    assert.equal(interrupted.state.error, undefined)
+    assert.equal(interrupted.state.busy, false)
+    assert.ok(interrupted.state.summary)
+    assert.equal(interrupted.snapshot('2', false).reference, undefined)
+    await interrupted.dispatch({ type: 'resume', confirmed: true })
+    await until(() => !interrupted.state.busy)
+    assert.equal(interrupted.state.history.at(-1)?.text, 'Hola café')
+    assert.ok(interrupted.snapshot('2', false).reference)
+    await interrupted.remove()
+  } finally {
+    await interrupted.close()
+  }
+  console.log('OK · interrupted session recovers after SDK history loss only on confirmation')
   console.log(
     'OK · variant reaches provider · Auto reads/edits/todos · MCP asks · bypass leaves questions · SDK deletion',
   )
@@ -559,7 +665,10 @@ try {
   assert(app.state.agents.some((a) => a.id === 'cortado'))
   assert(app.state.skills.some((sk) => sk.id === 'coffee-check'))
   assert(app.state.services.some((m) => m.name === 'grinder' && m.status === 'disabled'))
-  assert(requests.every((id) => ['bean', 'coffee'].includes(id)))
+  assert.deepEqual(
+    requests.filter((id) => !['bean', 'coffee'].includes(id)),
+    ['limited', 'latte'],
+  )
   console.log(
     'OK · OpenCode SDK · loopback SSE · model switch · permissions · chat · agents · skills · MCP · reset',
   )

@@ -13,6 +13,9 @@ export interface SavedSession {
   unread: boolean
   updatedAt?: number
   reference?: string
+  archives?: string[]
+  summary?: string
+  autoCompact?: boolean
   model?: Model
   effort?: string
   agent?: Agent

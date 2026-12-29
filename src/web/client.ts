@@ -11,6 +11,9 @@ import {
 } from '../ui/permission'
 import { connect } from './transport'
 import { projectDesk } from './desk'
+import { reviewDialog } from './review-dialog'
+import { meetsThreshold } from '../core/continuity'
+import { reviewTargets } from '../ui/continuity'
 import { isPanel, routeModel } from '../core/project-tools'
 import { gitDialog } from './git'
 import { attachments } from './attachments'
@@ -242,6 +245,7 @@ function button(action: string, cls: string, ...children: Child[]) {
   return b
 }
 const t = (es: string, en: string) => tr(state)(es, en)
+const review = reviewDialog(() => state, sync, t)
 const desk = projectDesk(
   () => state,
   sync,
@@ -641,7 +645,15 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
 }
 
 let transcriptCache:
-  { scope: string; count: number; busy: boolean; last: string; patches?: unknown } | undefined
+  | {
+      scope: string
+      count: number
+      busy: boolean
+      interrupted?: boolean
+      last: string
+      patches?: unknown
+    }
+  | undefined
 function transcript(autoscroll = true, force = false) {
   const count = state.history.length
   const scope = [state.engine, state.active, state.lang, document.body.classList.contains('light')].join(
@@ -663,7 +675,7 @@ function transcript(autoscroll = true, force = false) {
   // approvals or file edits, even when a queued turn has already started.
   const start =
     prior && count >= prior.count
-      ? Math.max(0, prior.count - Number(prior.busy || prior.count === count))
+      ? Math.max(0, prior.count - Number(prior.busy || prior.interrupted || prior.count === count))
       : 0
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   const wasWaiting = log.querySelector('.decision') !== null
@@ -773,8 +785,12 @@ function transcript(autoscroll = true, force = false) {
       reply.append(line)
     }
     if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
-    if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
     const latest = turn === state.history.at(-1)
+    if (turn.notice) reply.append(node('p', 'link', turn.notice))
+    if (turn.interrupted) {
+      reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
+      if (latest && !state.busy) reply.append(button('resume', 'accent', t('Reanudar →', 'Resume →')))
+    }
     const ask = latest ? state.permissions[0] : undefined
     const changes = ask ? permissionTargets(ask) : []
     for (const f of turn.changes ?? []) reply.append(patch(f, key, mounted))
@@ -809,6 +825,9 @@ function transcript(autoscroll = true, force = false) {
             'decision ' + heat,
             allow,
             button('deny', 'muted', t('Rechazar', 'Reject'), '  Esc'),
+            ...(ask.rule
+              ? [button('rules', 'link', t('Recordar permiso…', 'Remember permission…'))]
+              : []),
           ),
         )
       }
@@ -842,7 +861,7 @@ function transcript(autoscroll = true, force = false) {
     while (log.childElementCount > start * 2) log.lastElementChild!.remove()
     log.append(content)
   }
-  transcriptCache = { scope, count, busy: state.busy, last, patches }
+  transcriptCache = { scope, count, busy: state.busy, interrupted: tail?.interrupted, last, patches }
   if (autoscroll && (stick || (!wasWaiting && state.permissions.length)))
     log.scrollTop = log.scrollHeight
 }
@@ -1145,7 +1164,10 @@ function sidebar() {
   const used = percent(state)
   const tasks = state.history.at(-1)?.tasks ?? []
   const changes = state.changes
+  const reviewable = state.options && changes.length ? reviewTargets(state).length : 0
   const key = JSON.stringify([
+    reviewable,
+    state.busy,
     state.active,
     state.lang,
     state.model?.id,
@@ -1251,6 +1273,9 @@ function sidebar() {
         link.title = f.file
         return link
       }),
+      reviewable && !state.busy
+        ? button('changes', 'accent', t('Revisar cambios', 'Review changes') + ' · ' + reviewable + ' →')
+        : undefined,
     ),
     group(
       'mcp',
@@ -1644,7 +1669,7 @@ function focusPermission(previous?: string) {
   const key = state.active + '/' + request.id
   const fresh = focusedRequest !== key
   if (!fresh && !previous) return false
-  const target = fresh || previous !== 'deny' ? 'allow' : 'deny'
+  const target = fresh || !['deny', 'rules'].includes(previous ?? '') ? 'allow' : previous
   const control = log.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)
   if (!control) return false
   focusedRequest = key
@@ -1675,6 +1700,7 @@ function draw() {
   sidebar()
   if (dialog.open) list()
   desk.refresh()
+  review.refresh()
   focusPermission(decision)
 }
 
@@ -1690,6 +1716,12 @@ async function sync(action?: TabAction) {
       data.state.history.some((t) => t.checkpoints?.some((p) => p.id === action.id && p.undone))
     )
       notify(t('Edición deshecha', 'Edit undone'), true)
+    if (action?.type === 'decideEdit' || action?.type === 'restore') transcriptCache = undefined
+    if (action?.type === 'compact' && data.state.summary)
+      notify(
+        t('Contexto comprimido · Historial local intacto', 'Context compacted · Local history retained'),
+        true,
+      )
     const upgrading = state && state.engine !== data.state.engine
     const first = !state || upgrading || !!state.startup
     const switched = state && state.active !== data.state.active
@@ -1753,7 +1785,14 @@ async function sync(action?: TabAction) {
   }
 }
 const authSelection = new Map<string, string>()
-const pickerMenu = () => menu(state, current, files, deleteTarget, authSelection)
+const pickerMenu = () =>
+  menu(
+    current === 'changes' ? { ...state, review: undefined } : state,
+    current,
+    files,
+    deleteTarget,
+    authSelection,
+  )
 const choices = () => filter(pickerMenu().choices, query.value)
 function switchMethod(i: number, method: Connection) {
   authSelection.set(method.provider, method.id)
@@ -1810,6 +1849,7 @@ function repositoryControls(path: string) {
   return tools
 }
 function list(reset = false) {
+  dialog.dataset.view = current
   const { title, hint, choices: all } = pickerMenu()
   drawAuth()
   el('pickerTitle').textContent = title
@@ -1893,6 +1933,18 @@ function choose(item: Choice | undefined) {
     el('options').querySelector('button')?.focus()
     return
   }
+  if (item.action?.type === 'inspectEdit') {
+    dialog.close()
+    return void review.open(item.action.id)
+  }
+  if (
+    item.action?.type === 'symbols' ||
+    item.action?.type === 'forgetRule' ||
+    item.action?.type === 'autoCompact'
+  ) {
+    query.value = ''
+    return void sync(item.action)
+  }
   if (item.action?.type === 'mcp') {
     el('hint').textContent = t('Actualizando…', 'Updating…')
     query.focus({ preventScroll: true })
@@ -1960,6 +2012,19 @@ async function submit(steer = false) {
     command(result)
     return
   }
+  if (result.type === 'symbols') {
+    input.value = ''
+    updateSendButton()
+    await saveDraft()
+    command('index')
+    await sync(result)
+    return
+  }
+  if (
+    result.type === 'debug' &&
+    (state.busy || state.mode === 'ask' || !state.options || !result.file || result.file.length > 1024)
+  )
+    return command('debug')
   if (result.type === 'configure') {
     await sync(result)
     if (state.options?.revision !== result.options.revision + 1)
@@ -2001,7 +2066,7 @@ async function submit(steer = false) {
       state.model,
       result.text,
       !!state.images.length,
-      state.tokens,
+      meetsThreshold(state, state.model) ? 0 : state.tokens,
     )
     if (!chosen)
       return notify(
@@ -2045,6 +2110,8 @@ function command(key: string, file?: string) {
         'skills',
         'files',
         'permissions',
+        'rules',
+        'index',
         'timings',
         'worktree',
         'team',
@@ -2159,7 +2226,7 @@ dialog.onclose = () => {
   }
 }
 document.addEventListener('keydown', (e) => {
-  if (el<HTMLDialogElement>('gitDialog').open || desk.dialog.open) return
+  if (el<HTMLDialogElement>('gitDialog').open || desk.dialog.open || review.dialog.open) return
   if (!state || e.isComposing || pictures.keydown(e)) return
   const key = e.key
   if (!dialog.open && state.permissions.length && key === 'Enter' && e.repeat) {

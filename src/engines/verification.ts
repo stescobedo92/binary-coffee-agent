@@ -1,6 +1,7 @@
 import type { Change, Emit, Engine, Prompt, Task } from '../core/engine'
 import { reviewPrompt } from '../core/team'
-import { planTests, runTests, type TestPlan } from '../storage/test-runner'
+import { planTests, runTests, testStamp, type TestPlan } from '../storage/test-runner'
+import { testRule } from './safeguards'
 
 export class VerificationRun {
   failedPlan?: TestPlan
@@ -32,11 +33,20 @@ export class VerificationRun {
   private line(text: string) {
     this.emit({ type: 'delta', text: '\n\n' + text + '\n' })
   }
-  private request(task: Task, details: string) {
+  private request(task: Task, details: string, argv: string[]) {
     const id = crypto.randomUUID()
     return new Promise<boolean>((resolve) => {
       this.decision = { id, resolve }
-      this.emit({ type: 'permission', request: { id, action: 'shell', taskID: task.id, details } })
+      this.emit({
+        type: 'permission',
+        request: {
+          id,
+          action: 'shell',
+          taskID: task.id,
+          details,
+          rule: testRule(this.directory, details, argv),
+        },
+      })
     })
   }
   async run(p: Prompt, changes: Change[], repeat?: TestPlan) {
@@ -63,7 +73,7 @@ export class VerificationRun {
           detail: plan.command,
         }
         this.emit({ type: 'task', task })
-        const allowed = await this.request(task, plan.command)
+        const allowed = await this.request(task, plan.command, plan.argv)
         if (!allowed) {
           this.emit({ type: 'task', task: { ...task, status: 'failed', issue: 'rejected' } })
           verdict = es ? 'Ejecución rechazada.' : 'Test run declined.'
@@ -71,10 +81,20 @@ export class VerificationRun {
           try {
             // Recheck the checkout after waiting for the user's decision.
             await this.validate?.()
+            const stamp = await testStamp(this.directory, plan)
+            if (plan.stamp && stamp !== plan.stamp) {
+              this.emit({ type: 'task', task: { ...task, status: 'failed' } })
+              this.line(
+                es
+                  ? 'La prueba o su configuración cambió. Verificación detenida.'
+                  : 'Test or configuration changed. Verification stopped.',
+              )
+              return
+            }
             const result = await runTests(this.directory, plan, this.signal)
             this.emit({ type: 'console', id: task.id, command: plan.command, output: result.output })
             const passed = result.exitCode === 0
-            if (!passed) this.failedPlan = plan
+            if (!passed) this.failedPlan = { ...plan, stamp }
             this.emit({
               type: 'task',
               task: { ...task, status: passed ? 'done' : 'failed', exitCode: result.exitCode },

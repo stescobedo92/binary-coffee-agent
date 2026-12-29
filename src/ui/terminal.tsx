@@ -4,6 +4,7 @@ import { permissionAllow, permissionConsequence, permissionHeat, permissionTarge
 import { clipboardFor, pastedImage } from './clipboard'
 import { imageLabel } from '../core/images'
 import { routeModel } from '../core/project-tools'
+import { meetsThreshold } from '../core/continuity'
 import { queueLimit, type Turn } from '../core/session'
 import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
@@ -320,6 +321,8 @@ export function Terminal(props: {
             'skills',
             'files',
             'permissions',
+            'rules',
+            'index',
             'timings',
             'worktree',
             'team',
@@ -343,6 +346,17 @@ export function Terminal(props: {
       search('')
       select(0)
       show('restore')
+      return
+    }
+    if (
+      item.action &&
+      ['symbols', 'inspectEdit', 'toggleLine', 'forgetRule', 'autoCompact'].includes(item.action.type)
+    ) {
+      if (item.action.type === 'inspectEdit') {
+        search('')
+        select(0)
+      }
+      void send(item.action)
       return
     }
     if (item.action?.type === 'mcp') {
@@ -424,6 +438,13 @@ export function Terminal(props: {
       open(result)
       return
     }
+    if (result.type === 'symbols') {
+      input.setText('')
+      open('index')
+      void send(result)
+      return
+    }
+    if (result.type === 'debug' && (s().busy || s().mode === 'ask' || !s().options)) return open('debug')
     if (result.type === 'configure') {
       input.setText('')
       void send(result)
@@ -455,7 +476,7 @@ export function Terminal(props: {
         live.model!,
         result.text,
         !!live.images.length,
-        live.tokens,
+        meetsThreshold(live, live.model) ? 0 : live.tokens,
       )
       if (!chosen) {
         setImageStatus(
@@ -935,8 +956,16 @@ export function Terminal(props: {
             <Show when={!text() && !p.item.tasks.length && s().busy}>
               <text fg={theme().dim}>…</text>
             </Show>
+            <Show when={p.item.notice}>
+              <text fg={theme().green}>{p.item.notice}</text>
+            </Show>
             <Show when={p.item.interrupted}>
               <text fg={theme().dim}>{t('Interrumpido', 'Interrupted')}</text>
+              <Show when={p.item === turn() && !s().busy}>
+                <text fg={theme().green} onMouseDown={() => open('resume')}>
+                  {t('Reanudar', 'Resume')} /resume
+                </text>
+              </Show>
             </Show>
             <Show when={!inActivity()}>
               <box flexDirection="row" alignItems="center" gap={1}>
@@ -1385,6 +1414,11 @@ export function Terminal(props: {
                         >
                           {t('Rechazar · Esc', 'Reject · Esc')}
                         </text>
+                        <Show when={req.rule}>
+                          <text fg={theme().green} onMouseDown={() => open('rules')}>
+                            /rules
+                          </text>
+                        </Show>
                       </box>
                     </box>
                   )
@@ -1673,6 +1707,11 @@ export function Terminal(props: {
                         title={t('Cambios', 'Changes')}
                         count={String(sidebarFiles().length)}
                       />
+                      <Show when={sidebarFiles().length > 0 && s().options && !s().busy}>
+                        <text fg={theme().green} onMouseDown={() => open('changes')}>
+                          {t('Revisar', 'Review')} /changes
+                        </text>
+                      </Show>
                       <Show when={sidebarFiles().length > 0}>
                         <scrollbox
                           height={listHeight(sidebarFiles().length, 4)}

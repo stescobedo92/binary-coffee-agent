@@ -13,6 +13,46 @@ export function validAction(value: unknown): value is TabAction {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
   const a = value as Record<string, unknown>
   switch (a.type) {
+    case 'inspectEdit':
+    case 'toggleLine':
+    case 'decideEdit': {
+      if (typeof a.id !== 'string' || !/^[0-9a-f-]{36}$/.test(a.id)) return false
+      if (a.type === 'toggleLine')
+        return (
+          Number.isSafeInteger(a.line) &&
+          (a.group === undefined || a.group === 'block' || a.group === 'all')
+        )
+      if (a.type === 'inspectEdit') return true
+      return (
+        a.confirmed === true &&
+        Array.isArray(a.rejected) &&
+        a.rejected.length <= 8000 &&
+        a.rejected.every(Number.isSafeInteger)
+      )
+    }
+    case 'compact':
+    case 'resume':
+      return a.confirmed === true
+    case 'autoCompact':
+      return typeof a.enabled === 'boolean'
+    case 'fallback':
+      return a.confirmed === true && typeof a.value === 'string' && a.value.length <= 512
+    case 'forgetRule':
+      return (
+        (a.scope === 'session' || a.scope === 'project') &&
+        typeof a.key === 'string' &&
+        /^[a-f0-9]{64}$/.test(a.key)
+      )
+    case 'symbols':
+      return typeof a.query === 'string' && a.query.length <= 200 && !/[\x00-\x1f]/.test(a.query)
+    case 'debug':
+      return (
+        a.file === undefined ||
+        (typeof a.file === 'string' &&
+          a.file.length <= 1024 &&
+          !!a.file.trim() &&
+          !/[\x00-\x1f]/.test(a.file))
+      )
     case 'configure':
       return preferences.safeParse(a.options).success
     case 'schedule':
@@ -50,7 +90,11 @@ export function validAction(value: unknown): value is TabAction {
         (a.skill === undefined || typeof a.skill === 'string')
       )
     case 'reply':
-      return typeof a.id === 'string' && typeof a.allow === 'boolean'
+      return (
+        typeof a.id === 'string' &&
+        typeof a.allow === 'boolean' &&
+        (a.remember === undefined || (a.allow && (a.remember === 'session' || a.remember === 'project')))
+      )
     case 'answer':
       return (
         typeof a.id === 'string' &&
@@ -129,7 +173,15 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   // Reuse them only when the requesting client has the exact same base.
   type Base = Pick<
     ViewState,
-    'models' | 'skills' | 'agents' | 'changes' | 'connections' | 'consoleRecords' | 'options'
+    | 'models'
+    | 'skills'
+    | 'agents'
+    | 'changes'
+    | 'connections'
+    | 'consoleRecords'
+    | 'options'
+    | 'symbols'
+    | 'summary'
   >
   let base:
     | (Base & { revision: number; turn: ViewState['history'][number]; trackedFiles?: string[] })
@@ -145,6 +197,8 @@ export async function serve(app: Client, files: string[], motion: boolean) {
       trackedFiles,
       consoleRecords,
       options,
+      symbols,
+      summary,
       ...live
     } = app.state
     const turn = history.at(-1)
@@ -160,6 +214,8 @@ export async function serve(app: Client, files: string[], motion: boolean) {
       base.trackedFiles === trackedFiles &&
       base.connections === connections &&
       base.consoleRecords === consoleRecords &&
+      base.symbols === symbols &&
+      base.summary === summary &&
       base.options === options
     base = turn
       ? {
@@ -172,6 +228,8 @@ export async function serve(app: Client, files: string[], motion: boolean) {
           connections,
           trackedFiles,
           consoleRecords,
+          symbols,
+          summary,
           options,
         }
       : undefined
@@ -194,6 +252,8 @@ export async function serve(app: Client, files: string[], motion: boolean) {
           changes,
           connections,
           consoleRecords,
+          symbols,
+          summary,
           options,
         },
         files: trackedFiles ?? files,

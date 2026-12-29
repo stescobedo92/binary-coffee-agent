@@ -3115,3 +3115,97 @@ footer > [data-action='new'],
   overflow-wrap: anywhere;
   flex-shrink: 0;
 }
+
+#change-review {
+  width: min(94vw, 980px);
+  max-height: 90dvh;
+  font: 14px/1.5 var(--mono);
+  padding: 18px;
+}
+#change-review[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#change-review strong,
+#change-review .desk-row:last-child span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#change-review button {
+  padding: 6px 10px;
+  border-radius: 4px;
+}
+#change-review button:hover {
+  background: var(--hover);
+}
+#change-review button.primary {
+  background: var(--primary);
+  color: var(--bright);
+  font-weight: 700;
+}
+#change-review .edit-lines {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+}
+.edit-lines label {
+  display: grid;
+  grid-template-columns: 20px 42px 12px 1fr;
+  gap: 6px;
+  padding: 3px 10px;
+  align-items: baseline;
+}
+.edit-lines .edit-block {
+  display: flex;
+  background: var(--panel);
+  padding-block: 8px;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  color: var(--link);
+}
+.edit-lines code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font: inherit;
+}
+.edit-lines input {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+.edit-lines label:has(input) {
+  cursor: pointer;
+}
+.edit-lines .edit-add {
+  color: var(--plus);
+  background: var(--add);
+}
+.edit-lines .edit-del {
+  color: var(--minus);
+  background: var(--del);
+}
+.edit-lines label:has(input:not(:checked)) code {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.edit-lines .edit-context {
+  color: var(--quiet);
+}
+#picker[data-view='index'] .choice small,
+#picker[data-view='rules'] .choice small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#picker[data-view='index'] .choice,
+#picker[data-view='rules'] .choice {
+  height: auto;
+}
+#log .decision {
+  flex-wrap: wrap;
+}

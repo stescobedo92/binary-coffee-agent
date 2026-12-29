@@ -90,6 +90,8 @@ export function connect(): Transport {
         const turn = { ...data.state.history[0], changes: history.at(-1)?.changes }
         data.state = {
           ...data.state,
+          symbols: base.state.symbols,
+          summary: base.state.summary,
           consoleRecords,
           options,
           models,

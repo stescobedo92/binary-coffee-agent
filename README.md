@@ -80,11 +80,13 @@ The graphical terminal view needs Sixel or Kitty graphics support and a terminal
 
 | Mode | Command | Behavior |
 | --- | --- | --- |
-| Agent | `/agent` | The default. Requests approval for tool calls, including reads, edits, commands and MCP calls. |
+| Agent | `/agent` | The default. Requests approval for reads, edits, commands and MCP calls unless a saved rule matches. |
 | Chat | `/chat` | Answers from the conversation without running tools. |
-| Auto | `/auto` | Allows task updates, eligible project reads and routine local edits with a preview. Commands, MCP calls and external paths still require approval. |
+| Auto | `/auto` | Allows task updates, eligible project reads and routine local edits with a preview. Commands and MCP calls require approval unless a saved rule matches. External paths still prompt. |
 
 When a permission request appears, the green action receives focus. Press **Enter** to approve that request once, or **Esc** to reject it. If you return to the editor, Enter queues your message. **Ctrl+Enter** approves the pending request from the editor.
+
+In trusted projects, select **Remember permission** on an eligible request and choose this session or this project. Open `/rules` to inspect or revoke grants. Folder rules apply to direct files for the indicated operation and tool. Shell, test and MCP rules match specific invocations in this checkout. An unchanged command can execute changed code. Session rules expire when the app exits. Project rules persist locally. Scheduled tasks do not inherit these grants.
 
 Use `/permissions` to inspect your settings. Starting with `--dangerously-skip-permissions` allows tools, shell commands and MCP calls without per-operation approval for that run. This can change files or send data to external services. Folder trust still applies, and the process retains the operating system permissions of the launching user.
 
@@ -123,9 +125,24 @@ Checkpoints cover verified built-in file edits with a reproducible preview for l
 
 In Agent or Auto mode, choose **Related tests**, **Code review**, **Tests and review**, or **Tests with one automatic fix** in `/verify`. The setting applies to this session and resets on restart. The **Run now** actions check the current Changes list without changing your preference.
 
-Binary Coffee looks for matching test filenames beside the source or in common test folders. It uses Node for `node:test`, Bun for other supported JavaScript and TypeScript tests, and Python's `unittest` for Python tests. It can fall back to the package's test script. Auto asks before running each command. The transcript shows the exit code and available test counts. With automatic repair enabled, a nonzero exit gives the agent one attempt to fix the problem. Binary Coffee then proposes the original test command again, even when the fix touches another module. Approve the second run to verify the result. A queued follow-up takes priority. A declined command never starts a repair.
+Binary Coffee looks for matching test filenames beside the source or in common test folders. It uses Node for `node:test`, Bun for other supported JavaScript and TypeScript tests, and Python's `unittest` for Python tests. It can fall back to the package's test script. The transcript shows the exit code and available test counts. With automatic repair enabled, a nonzero exit gives the agent one attempt to fix the problem. Binary Coffee then proposes the original test command again, even when the fix touches another module. Approve the second run to verify the result. A queued follow-up takes priority. A declined command never starts a repair.
+
+To investigate a specific failure, enter `/debug src/price.mjs` in Agent or Auto. Use `/debug` to choose from Changes. The app runs the matching test, shares short error excerpts with the selected model and repeats the same command after each fix. It stops on success, a repeated failure, a changed test target or three repair attempts. For a package script the monitored target is `package.json`. Keep sensitive data out of test output.
 
 Reviews use a separate Chat session and the selected model. The reviewer receives the goal, bounded patch excerpts and available check results. Team members and reviewers consume model usage. Tests run project code on your machine.
+
+### Finding and reviewing code
+
+Use `/index Session` to find declarations, dependencies and possible references. Selecting a result inserts a file and line into your draft. The first search builds a local, in-memory index. Subsequent searches reuse unchanged files. While the index is active, the agent can receive up to ten matching locations with a request. References are lexical matches, so verify them before renaming a symbol. Use **Refresh index** after external changes. Scans are limited to 4,000 source files, 384 KiB per file and 20 MiB total.
+
+After the agent finishes editing, open **Changes → Review changes** or `/changes`. Choose a checkpointed file and keep or reject the whole patch, a hunk or individual lines. Uncheck a deletion to restore the original line. Confirm the selection to apply it. Binary Coffee refuses to overwrite a later manual edit. You can still use `/checkpoints` to undo accepted edits.
+
+### Keeping long sessions on track
+
+- **Progress guard** detects repeated tool calls with identical results, short repeating sequences and recurring errors. It asks the agent to change strategy, then stops a persistent loop. Two minutes without progress trigger a single intervention when steering is available. Waiting for an approval or answer pauses this check.
+- **`/resume`** shows the last interrupted task. Confirm to continue with a summary of the objective, files and recent steps. Pending approvals expire and queued follow-ups remain paused.
+- **`/compact`** starts the next model request with a local summary of goals, decisions, tasks and files. The full transcript stays available locally. Enable automatic compaction at 75% of the model's context window if desired.
+- **`/fallback`** lets you authorize a second provider for this session. On quota errors or temporary outages, Binary Coffee can retry once with a compatible model within your routing price ceiling. The alternate provider may receive conversation content, attachments and project notes, and may charge for the request. There is no automatic retry while approval is pending or a tool is running.
 
 ## Project tools
 

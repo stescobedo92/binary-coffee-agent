@@ -1,5 +1,6 @@
+import type { Rule, SymbolResults, EditReview } from './continuity'
 export type Mode = 'ask' | 'agent'
-// Approval preferences only live for the current process. The engine and
+// Auto and Bypass only live for the current process. The engine and
 // persisted history only distinguish between Chat and Agent.
 export type RunMode = Mode | 'auto' | 'bypass'
 export const executionMode = (mode: RunMode): Mode =>
@@ -65,6 +66,7 @@ export type Checkpoint = {
   before: string | null
   after: string
   undone?: boolean
+  reviewed?: boolean
 }
 export type Permission = {
   id: string
@@ -73,6 +75,7 @@ export type Permission = {
   files?: Change[]
   taskID?: string
   autoEligible?: boolean
+  rule?: Rule
 }
 export type Task = {
   localCheck?: true
@@ -105,6 +108,7 @@ export type Answer = { choices: number[]; text?: string }
 export type Verification = 'off' | 'tests' | 'review' | 'both' | 'fix'
 export type Prompt = {
   retryTests?: boolean
+  fresh?: boolean
   notes?: string
   verification?: Verification
   inspect?: Change[]
@@ -125,6 +129,7 @@ export type EngineEvent =
   | { type: 'connections'; items: Connection[] }
   | { type: 'auth'; prompt?: AuthPrompt; connected?: string; error?: boolean }
   | { type: 'reference'; id: string }
+  | { type: 'referenceMissing' }
   | { type: 'warning'; message: string }
   | { type: 'catalog'; catalog: Catalog }
   | { type: 'delta'; text: string }
@@ -138,7 +143,8 @@ export type EngineEvent =
   | { type: 'resolved'; id: string }
   | { type: 'changes'; files: Change[] }
   | { type: 'checkpoint'; checkpoint: Checkpoint; inverse: string }
-  | { type: 'finished'; error?: string; interrupted?: boolean }
+  | { type: 'loop'; stop: boolean }
+  | { type: 'finished'; error?: string; interrupted?: boolean; unavailable?: boolean }
 
 export type Emit = (event: EngineEvent) => void
 
@@ -147,7 +153,18 @@ export interface Engine {
   readonly name: string
   fork(directory?: string, validate?: () => Promise<void>): Engine
   restore?(checkpoint: Checkpoint, inverse: string): boolean
-  open(emit: Emit, reference?: string): Promise<void>
+  symbols?(query: string): Promise<SymbolResults>
+  review?(
+    items: { point: Checkpoint; inverse: string }[],
+    rejected?: number[],
+  ):
+    | {
+        preview: EditReview
+        used: string[]
+        result?: { point: Checkpoint; inverse: string; change: Change }
+      }
+    | undefined
+  open(emit: Emit, reference?: string, recoverInterrupted?: boolean): Promise<void>
   connect?(id: string, secret?: string): Promise<void>
   setMcp?(server: string, connect: boolean): Promise<void>
   cancelAuth?(): Promise<void>

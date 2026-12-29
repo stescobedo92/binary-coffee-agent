@@ -1,9 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { localPath } from '../engines/auto'
 import { safeText } from '../core/engine'
 
 export interface TestPlan {
+  stamp?: string
   command: string
   argv: string[]
   files: string[]
@@ -85,6 +87,18 @@ export async function planTests(root: string, changes: string[]): Promise<TestPl
   } catch {
     /* No package test command. */
   }
+}
+
+export async function testStamp(root: string, plan: TestPlan) {
+  const hash = createHash('sha256')
+  for (const file of plan.files) {
+    if (!localPath(root, file, false)) throw Error('Test target changed')
+    const path = join(root, file)
+    const info = await stat(path)
+    if (!info.isFile() || info.size > 8 * 1024 * 1024) throw Error('Unsupported test target')
+    hash.update(JSON.stringify([file, info.size])).update(await readFile(path))
+  }
+  return hash.digest('hex')
 }
 
 export async function runTests(root: string, plan: TestPlan, signal: AbortSignal) {

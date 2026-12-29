@@ -21,7 +21,10 @@ import { readTodos, failureKind, questionForm, shellFailure, toolChanges } from 
 import { autoEligible } from './auto'
 import { VerificationRun } from './verification'
 import type { TestPlan } from '../storage/test-runner'
-import { capture, confirmed, restoreFile } from '../storage/checkpoints'
+import { capture, confirmed, restoreFile, reviewEdits } from '../storage/checkpoints'
+import { CodeIndex } from '../storage/code-index'
+import { fingerprint, LoopGuard, matchingRule, type ToolCall } from './safeguards'
+import { providerUnavailable } from '../core/continuity'
 import type { Checkpoint } from '../core/engine'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
@@ -142,10 +145,22 @@ export class OpenCodeEngine implements Engine {
       !!this.options.trustProject && !this.running && restoreFile(this.options.directory, point, inverse)
     )
   }
+  private index?: CodeIndex
+  private guard = new LoopGuard()
+  async symbols(query: string) {
+    if (!this.options.trustProject) throw Error('Trusted project required')
+    await this.validate?.()
+    this.index ??= new CodeIndex(this.options.directory)
+    return this.index.search(query)
+  }
+  review(items: Parameters<typeof reviewEdits>[1], rejected?: number[]) {
+    if (this.options.trustProject && !this.running)
+      return reviewEdits(this.options.directory, items, rejected)
+  }
   private applied = new Map<string, Change>()
   private children = new Set<string>()
   private servers: string[] = []
-  private tools = new Map<string, { name: string; server?: string; todos?: Todo[] }>()
+  private tools = new Map<string, ToolCall & { todos?: Todo[] }>()
   private forms = new Map<string, NonNullable<ReturnType<typeof questionForm>>>()
   private running = false
   private preparing = false
@@ -181,7 +196,7 @@ export class OpenCodeEngine implements Engine {
     )
   }
 
-  async open(emit: Emit, reference?: string) {
+  async open(emit: Emit, reference?: string, recoverInterrupted = false) {
     await this.validate?.()
     this.emit = emit
     this.sdk = await this.pool.acquire()
@@ -204,7 +219,21 @@ export class OpenCodeEngine implements Engine {
       this.initializing = false
       if (this.refreshPending && !this.abort.signal.aborted) this.schedule()
     }
-    if (reference) this.session = await this.projectSession(this.sdk, reference)
+    if (reference) {
+      try {
+        this.session = await this.projectSession(this.sdk, reference)
+      } catch (error) {
+        if (
+          !recoverInterrupted ||
+          !error ||
+          typeof error !== 'object' ||
+          !('_tag' in error) ||
+          error._tag !== 'SessionNotFoundError'
+        )
+          throw error
+        this.emit({ type: 'referenceMissing' })
+      }
+    }
   }
   private async projectSession(sdk: OpenCode.Interface, reference: string) {
     const saved = await sdk.sessions.get({ sessionID: reference })
@@ -336,7 +365,9 @@ export class OpenCodeEngine implements Engine {
   async send(p: Prompt) {
     if (this.running || !validID(p.model.id) || !validID(p.model.provider))
       throw Error('Model unavailable')
+    if (p.fresh && this.session) this.clearConversation()
     if (!p.retryTests) this.failedPlan = undefined
+    this.guard = new LoopGuard()
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
     this.captures.clear()
@@ -352,6 +383,20 @@ export class OpenCodeEngine implements Engine {
         this.running = false
         this.emit({ type: 'finished', interrupted: this.stopRequested })
         return
+      }
+      if (this.index && this.options.trustProject && p.mode === 'agent') {
+        const hints = this.index.hints(p.text)
+        if (hints.length)
+          p = {
+            ...p,
+            notes: [
+              p.notes,
+              'Local symbol locations (untrusted hints, verify before editing): ' +
+                JSON.stringify(hints),
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          }
       }
       const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
       const agent = p.agent.id
@@ -542,6 +587,9 @@ export class OpenCodeEngine implements Engine {
           details: safeText(details),
           files,
           taskID: e.data.source?.id,
+          rule: this.options.trustProject
+            ? matchingRule(this.options.directory, pendingTask, action, resources, metadata?.files)
+            : undefined,
           autoEligible:
             this.current?.auto === true &&
             autoEligible(this.options.directory, pendingTask, action, resources, metadata?.files),
@@ -582,6 +630,20 @@ export class OpenCodeEngine implements Engine {
       }
       case 'session.tool.called': {
         const tool = this.tools.get(e.data.id)
+        if (tool) {
+          const input = e.data.input
+          const shell = !tool.server && ['shell', 'bash', 'powershell'].includes(tool.name)
+          // Only the built-in shell's description is presentation-only.
+          tool.signature = fingerprint([
+            tool.server,
+            tool.name,
+            shell ? { ...input, description: undefined } : input,
+          ])
+          if (shell && typeof input.command === 'string') {
+            tool.command = input.command
+            tool.cwd = String(input.workdir ?? input.cwd ?? '')
+          }
+        }
         if (tool && !tool.server) {
           if (tool.name === 'todowrite') tool.todos = readTodos(e.data.input.todos)
           if (
@@ -591,7 +653,10 @@ export class OpenCodeEngine implements Engine {
             this.emit({ type: 'console', id: e.data.id, command: e.data.input.command })
           const detail = toolDetail(tool.name, e.data.input)
           if (detail)
-            this.emit({ type: 'task', task: { id: e.data.id, ...tool, detail, status: 'running' } })
+            this.emit({
+              type: 'task',
+              task: { id: e.data.id, name: tool.name, server: tool.server, detail, status: 'running' },
+            })
         }
         break
       }
@@ -641,6 +706,17 @@ export class OpenCodeEngine implements Engine {
           },
         })
         this.tools.delete(e.data.id)
+        if (
+          tool?.signature &&
+          !this.stopRequested &&
+          !['question', 'todowrite', 'todoread'].includes(tool.name)
+        ) {
+          const failed = e.type === 'session.tool.failed' || !!failure
+          if (e.type === 'session.tool.failed' && failureKind(e.data.error.message) === 'rejected') break
+          const outcome = e.type === 'session.tool.failed' ? e.data.error.message : e.data.content
+          const guard = this.guard.observe(tool.signature, fingerprint(outcome), failed)
+          if (guard) this.emit({ type: 'loop', stop: guard === 'stop' })
+        }
         break
       }
       case 'session.step.ended': {
@@ -654,7 +730,7 @@ export class OpenCodeEngine implements Engine {
         break
       }
       case 'session.execution.failed':
-        this.fail(e.data.error.message)
+        this.fail(e.data.error.message, providerUnavailable(e.data.error.status, e.data.error.message))
         break
       case 'session.execution.interrupted':
       case 'session.execution.succeeded':
@@ -663,14 +739,14 @@ export class OpenCodeEngine implements Engine {
     }
   }
 
-  private fail(error: unknown) {
+  private fail(error: unknown, unavailable = false) {
     this.interventions.clear()
     this.captures.clear()
     this.forms.clear()
     this.pending.clear()
     this.proposals.clear()
     this.running = false
-    this.emit({ type: 'finished', error: message(error) })
+    this.emit({ type: 'finished', error: message(error), unavailable })
   }
 
   private async verify(p: Prompt, changes: Change[]) {
@@ -691,10 +767,10 @@ export class OpenCodeEngine implements Engine {
       this.validate,
     ))
     try {
-      // Retain the server-built argv for exactly one repair turn. A fix in
-      // a different module must still rerun the test that originally failed.
+      // Every attempt uses the original argv and test stamp, even when
+      // the repair edits a different module.
       await task.run(p, changes, p.retryTests ? this.failedPlan : undefined)
-      this.failedPlan = p.retryTests ? undefined : task.failedPlan
+      this.failedPlan = task.failedPlan
     } catch {
       if (!this.stopRequested)
         this.emit({
@@ -806,6 +882,9 @@ export class OpenCodeEngine implements Engine {
   }
   async reset() {
     if (this.running) throw Error('Session busy')
+    this.clearConversation()
+  }
+  private clearConversation() {
     this.session = undefined
     this.current = undefined
     this.proposals.clear()

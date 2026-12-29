@@ -212,6 +212,11 @@ export class Workspace {
   ) {
     const id = existing ?? String(this.counter + 1)
     session.projectOptions = () => (this.trees?.trusted() ? this.options : undefined)
+    session.saveRules = (rules) => {
+      if (!this.options || !this.trees?.trusted() || !this.store?.configure || this.closed)
+        throw Error('Project unavailable')
+      this.options = this.store.configure({ ...this.options, rules })
+    }
     if (this.store?.image) session.media.load = (image) => this.store?.image?.(id, image)
     this.counter = Math.max(this.counter, Number(id))
     if (!existing) this.dirty.add(id)
@@ -564,6 +569,7 @@ export class Workspace {
       if (!entry) {
         // Never inherit Auto or Bypass. Keep the active editor untouched.
         const session = new Session(this.engine.fork(), this.location, this.current.state.lang, model)
+        session.scheduled = true
         job.session = this.add(session)
         entry = this.entries.get(job.session)!
         this.open.push(job.session)
@@ -610,6 +616,8 @@ export class Workspace {
     try {
       if (action.type === 'configure') {
         const next = action.options
+        // Permission rules can only be added from an active engine request.
+        if (JSON.stringify(next.rules) !== JSON.stringify(this.options.rules)) throw Error('Use /rules')
         if (
           next.workflows.some(
             (w) =>
@@ -699,7 +707,14 @@ export class Workspace {
     // Reject stale actions sent while a client is switching tabs.
     if (source !== this.active || this.closed) return
     if ((action.type === 'verification' || action.type === 'verify') && !this.trees?.trusted()) return
-    if (action.type === 'restore') {
+    if (
+      ['symbols', 'debug', 'inspectEdit', 'decideEdit', 'forgetRule', 'fallback'].includes(
+        action.type,
+      ) &&
+      !this.trees?.trusted()
+    )
+      return
+    if (action.type === 'restore' || action.type === 'decideEdit' || action.type === 'inspectEdit') {
       const entry = this.entries.get(source)
       if (!entry || Array.from(this.entries.values()).some((e) => e.session.locked)) return
       // A tab can stay open while a linked checkout is moved or removed.

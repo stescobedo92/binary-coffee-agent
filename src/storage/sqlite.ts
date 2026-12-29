@@ -8,7 +8,7 @@ import { queueLimit } from '../core/session'
 import { imageLimit } from '../core/images'
 import { appHome, projectKey } from './project'
 import { emptyOptions, type ProjectOptions } from '../core/project-tools'
-import { preferences } from './preferences'
+import { loadPreferences, preferences } from './preferences'
 
 const id = z.string().regex(/^[1-9]\d{0,14}$/)
 const label = z.string().transform(safeText)
@@ -85,12 +85,15 @@ const turn = z.object({
         before: z.string().nullable(),
         after: z.string(),
         undone: z.boolean().optional(),
+        reviewed: z.boolean().optional(),
       }),
     )
     .optional(),
   elapsedMs: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
   interrupted: z.boolean().optional(),
+  notice: label.optional(),
+  automatic: z.boolean().optional(),
 })
 const conversation = z.object({
   id,
@@ -104,6 +107,9 @@ const conversation = z.object({
   unread: z.boolean(),
   updatedAt: z.number().int().nonnegative().optional(),
   reference: label.optional(),
+  archives: z.array(label).optional(),
+  summary: label.optional(),
+  autoCompact: z.boolean().optional(),
   model: model.optional(),
   effort: label.optional(),
   agent: z.object({ id: label, name: label, description: label }).optional(),
@@ -204,7 +210,7 @@ export class ProjectStore implements WorkspaceStore {
     const row = this.db
       .query<{ data: string }, [string]>('SELECT data FROM preferences WHERE scope=?')
       .get(this.scope)
-    return row ? preferences.parse(JSON.parse(row.data)) : emptyOptions()
+    return row ? loadPreferences(JSON.parse(row.data)) : emptyOptions()
   }
   configure(input: ProjectOptions) {
     const options = preferences.parse(input)

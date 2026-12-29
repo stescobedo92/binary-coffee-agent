@@ -1,4 +1,5 @@
 import { keyOf, safeText, type Model } from './engine'
+import type { Rule } from './continuity'
 
 export const panels = [
   'github',
@@ -15,6 +16,7 @@ export const isPanel = (name: string): name is Panel => panels.some((key) => key
 export const categories = ['architecture', 'conventions', 'decisions', 'preferences'] as const
 export interface ProjectOptions {
   revision: number
+  rules?: Rule[]
   memory: { kind: (typeof categories)[number]; text: string }[]
   workflows: { name: string; prompt: string }[]
   schedules: { id: string; minutes: number; prompt: string }[]
@@ -35,9 +37,19 @@ export const emptyOptions = (): ProjectOptions => ({
   workflows: [],
   schedules: [],
 })
+export const continuityMenus = [
+  'index',
+  'rules',
+  'changes',
+  'debug',
+  'resume',
+  'compact',
+  'fallback',
+] as const
 export const menus = [
   ...panels,
   'commands',
+  ...continuityMenus,
   'timings',
   'checkpoints',
   'worktree',
