@@ -1,5 +1,22 @@
 import type { OpenCodeEvent } from '@opencode/sdk'
-import { safeText, type Question, type Answer, type Todo, type Task } from '../core/engine'
+import { safeText, type Change, type Question, type Answer, type Todo, type Task } from '../core/engine'
+
+// The SDK can include file diffs in both a permission proposal and the
+// successful result. Keep only the public patch fields.
+export function toolChanges(files: unknown): Change[] {
+  if (!Array.isArray(files)) return []
+  return files.flatMap((f) => {
+    if (typeof f?.file !== 'string' || typeof f.patch !== 'string' || !f.file || !f.patch) return []
+    return [
+      {
+        file: safeText(f.file),
+        patch: safeText(f.patch),
+        additions: Number(f.additions) || 0,
+        deletions: Number(f.deletions) || 0,
+      },
+    ]
+  })
+}
 
 type Form = Extract<OpenCodeEvent, { type: 'form.created' }>['data']['form']
 

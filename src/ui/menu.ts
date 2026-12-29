@@ -14,6 +14,17 @@ import { title, type TabAction, type Tabs } from '../core/workspace'
 import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
 
 export const modes: RunMode[] = ['ask', 'agent', 'auto']
+export function sessionCount(tabs: Tabs, lang: Language) {
+  const open = tabs.open.length
+  const closed = tabs.sessions.length - open
+  if (lang === 'es')
+    return (
+      open +
+      (open === 1 ? ' abierta' : ' abiertas') +
+      (closed ? ' · ' + closed + (closed === 1 ? ' cerrada' : ' cerradas') : '')
+    )
+  return open + ' open' + (closed ? ' · ' + closed + ' closed' : '')
+}
 export const modeName = (mode: RunMode, lang: Language) =>
   ({
     ask: 'Chat',
@@ -83,6 +94,46 @@ export function taskName(task: Task) {
     .replace(/^_+/, '')
   return 'MCP · ' + task.server + ' / ' + (name || task.name)
 }
+// Shorten project paths for display while retaining the original tool detail.
+export function taskDetail(task: Task, root?: string) {
+  const value = task.detail
+  if (
+    !root ||
+    !value ||
+    task.server ||
+    !['read', 'write', 'edit', 'list', 'glob', 'grep'].includes(task.name)
+  )
+    return value
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(root)
+  const normalize = (path: string) => (windows ? path.replaceAll('\\', '/').toLowerCase() : path)
+  const prefix = normalize(root).replace(/\/+$/, '') + '/'
+  return normalize(value).startsWith(prefix) ? value.slice(prefix.length) || '.' : value
+}
+// Match built-in tools only. Integrations and custom tools keep their names.
+const toolIcons = new Map<string, [string, string]>([
+  ['read', ['read-book', '◫']],
+  ['write', ['file-add', '⊞']],
+  ['create', ['file-add', '⊞']],
+  ['edit', ['edit-pen', '✎']],
+  ['multiedit', ['edit-pen', '✎']],
+  ['patch', ['edit-pen', '✎']],
+  ['apply_patch', ['edit-pen', '✎']],
+  ['list', ['folder', '▤']],
+  ['glob', ['search', '⌕']],
+  ['grep', ['search', '⌕']],
+  ['shell', ['terminal', '>_']],
+  ['powershell', ['terminal', '>_']],
+  ['bash', ['terminal', '>_']],
+  ['execute', ['terminal', '>_']],
+  ['todowrite', ['check-list', '☑']],
+  ['todoread', ['check-list', '☑']],
+  ['question', ['ask-tool', '?']],
+  ['skill', ['skill-tool', '◇']],
+])
+export function toolIcon(task: Task) {
+  const icon = !task.server && toolIcons.get(task.name)
+  if (icon) return { symbol: icon[0], text: icon[1] }
+}
 export function waitingForApproval(s: State, task: Task) {
   return (
     task.status === 'running' &&
@@ -146,9 +197,19 @@ export function activityHeading(tasks: Task[], lang: Language) {
 export function turnParts(turn: Turn) {
   const parts: (string | Task[])[] = []
   let cursor = 0
+  let previous = ''
   for (const task of turn.tasks) {
     const offset = Math.max(cursor, Math.min(task.offset ?? turn.text.length, turn.text.length))
-    if (offset > cursor) parts.push(turn.text.slice(cursor, offset))
+    if (offset > cursor) {
+      const text = turn.text.slice(cursor, offset)
+      // Suppress only an identical, repeated progress paragraph between
+      // tool groups. Keep the original transcript and final answer intact.
+      const paragraph = text.trim()
+      const repeated =
+        previous === paragraph && !paragraph.includes('\n\n') && !paragraph.includes('```')
+      if (paragraph && !repeated) parts.push(text)
+      if (paragraph) previous = paragraph
+    }
     const last = parts.at(-1)
     if (Array.isArray(last) && last[0]?.todoTitle === task.todoTitle) last.push(task)
     else parts.push([task])
@@ -162,6 +223,8 @@ export function activity(s: State, now = Date.now()) {
   const turn = s.history.at(-1)
   const tasks = turn?.tasks ?? []
   const running = tasks.find((x) => x.status === 'running')
+  const tool =
+    !s.permissions.length && !s.questions.length && running && toolIcon(running) ? running : undefined
   const label = s.permissions.length
     ? t('Esperando permiso', 'Waiting for approval')
     : s.questions.length
@@ -170,20 +233,20 @@ export function activity(s: State, now = Date.now()) {
         ? t('Ejecutando', 'Running')
         : s.thinking
           ? t('Pensando', 'Thinking')
-          : tasks.length && !turn?.text
+          : tasks.length && (!turn?.text || tasks.at(-1)?.offset === turn.text.length)
             ? t('Esperando al modelo', 'Waiting for model')
             : turn?.text
               ? t('Escribiendo', 'Writing')
               : t('Preparando', 'Brewing')
   const info = [
-    running && taskName(running),
+    running && !tool && taskName(running),
     tasks.length ? tasks.filter((x) => x.status !== 'running').length + '/' + tasks.length : '',
     duration(now - (s.startedAt ?? now)),
     turn?.outputTokens ? '↓ ' + short(turn.outputTokens) + ' tokens' : '',
   ]
     .filter(Boolean)
     .join(' · ')
-  return { label, info }
+  return { label, info, tool }
 }
 
 export function accountLabel(s: State) {

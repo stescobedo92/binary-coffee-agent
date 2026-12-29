@@ -11,6 +11,7 @@ export type Model = {
   label: string
   context: number
   icon: string
+  vision?: boolean
   efforts?: string[]
   defaultEffort?: string
 }
@@ -84,6 +85,7 @@ export type Question = {
 export type Answer = { choices: number[]; text?: string }
 export type Prompt = {
   text: string
+  images?: string[]
   auto?: boolean
   effort?: string
   mode: Mode

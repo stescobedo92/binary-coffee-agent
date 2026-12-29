@@ -1,7 +1,7 @@
 import { type Workspace, type TabAction, type ViewState } from './workspace'
 import type { Startup } from './startup'
 
-export type Client = Pick<Workspace, 'state' | 'dispatch' | 'subscribe' | 'setDraft'>
+export type Client = Pick<Workspace, 'state' | 'dispatch' | 'subscribe' | 'setDraft' | 'image'>
 
 // Stable UI binding when a user explicitly leaves the demo. Nothing from the
 // demo, including its drafts and example model IDs, is sent to the live engine.
@@ -34,7 +34,8 @@ export class Application implements Client {
   }
   private changed() {
     if (this.launch) {
-      const url = this.workspace.state.auth?.url
+      // A streamed token shouldn't rebuild every tab and session preview.
+      const url = this.workspace.authURL
       if (url !== this.challenge) {
         this.challenge = url
         this.browser = undefined
@@ -62,6 +63,9 @@ export class Application implements Client {
   }
   setDraft(value: string, source?: string) {
     if (!this.startup) this.workspace.setDraft(value, source)
+  }
+  image(id: string) {
+    if (!this.startup) return this.workspace.image(id)
   }
   async dispatch(action: TabAction, source?: string) {
     if (this.startup) {

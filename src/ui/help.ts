@@ -126,6 +126,11 @@ export async function showHelp(directory: string, lang: Language, motion: boolea
           'Ctrl P  Comandos       Shift Tab  Modo  Ctrl L  EN/ES',
           'Ctrl P  Commands      Shift Tab  Mode   Ctrl L  EN/ES',
         ),
+      '  ' +
+        t(
+          'Alt V   Pegar imagen   Ctrl Enter  Reanudar cola en pausa',
+          'Alt V   Paste image   Ctrl Enter  Resume paused queue',
+        ),
       '  ' + t('Esc     Cancelar       Ctrl C  Salir', 'Esc     Cancel        Ctrl C  Exit'),
       '',
     ].join('\n'),

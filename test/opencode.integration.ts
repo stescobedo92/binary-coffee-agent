@@ -51,8 +51,12 @@ const questionTool = {
   },
 }
 let askedInUI = false
-let uiEdit: 'start' | 'planned' | 'requested' = 'start'
+let imageSeen = false
+let stopTest = false
+let uiEdit: 'start' | 'planned' | 'requested' | 'applied' = 'start'
+const inspectedEdit = Promise.withResolvers<void>()
 let language = ''
+let progressRule = false
 let mcpName: string | undefined
 const server = Bun.serve({
   hostname: '127.0.0.1',
@@ -72,6 +76,12 @@ const server = Bun.serve({
       priorContextSeen = true
     requests.push(model)
     const body = JSON.stringify(messages)
+    progressRule = body.includes('Do not repeat or paraphrase a plan')
+    if (body.includes('image_url') && body.includes('data:image/png;base64,')) imageSeen = true
+    if (!stopTest && body.includes('Wait for cancellation')) {
+      stopTest = true
+      nextTool = questionTool
+    }
     if (!askedInUI && body.includes('Pregunta de interfaz')) {
       askedInUI = true
       nextTool = questionTool
@@ -88,6 +98,10 @@ const server = Bun.serve({
       } else if (uiEdit === 'planned') {
         uiEdit = 'requested'
         edit = true
+      } else if (uiEdit === 'requested') {
+        uiEdit = 'applied'
+        // Wait for the UI assertion instead of racing the final model response.
+        await inspectedEdit.promise
       }
     }
     if (body.includes('espresso-ready-CostaRica')) brewResult = true
@@ -225,7 +239,8 @@ async function exerciseAgentUI() {
     brewResult = false
     // Pass the ephemeral address through the test harness's private pipe.
     console.log(ui.url)
-    await Bun.stdin.text()
+    for await (const _ of Bun.stdin.stream()) inspectedEdit.resolve()
+    inspectedEdit.resolve()
     assert(brewResult)
     assert.equal(await Bun.file(target).text(), 'two\n')
     await Bun.write(target, 'one\n')
@@ -289,6 +304,21 @@ try {
     await until(() => !app.state.busy && !other.state.busy)
     assert.equal(other.state.history.length, 1)
     assert.equal(other.state.history[0]?.text, 'Hola café')
+    const bytes = await Bun.file(join(import.meta.dir, '../assets/binarycoffee.png')).bytes()
+    await other.dispatch({
+      type: 'attach',
+      uri: 'data:image/png;base64,' + Buffer.from(bytes).toString('base64'),
+    })
+    assert.equal(other.state.images.length, 1)
+    await other.dispatch({
+      type: 'send',
+      text: 'Look at the attached cup',
+      imageIDs: other.state.images.map((i) => i.id),
+    })
+    await until(() => !other.state.busy)
+    assert.equal(other.state.history.at(-1)?.prompt, '[Image 1] Look at the attached cup')
+    assert.equal(other.state.history.at(-1)?.text, 'Hola café')
+    assert(imageSeen, 'The local provider must receive image pixels in a multimodal content part')
     assert.equal(app.state.history.length, 3)
     assert.equal(app.state.history[2]?.text, 'Hola café')
   } finally {
@@ -301,6 +331,7 @@ try {
   await until(() => !!app.state.permissions.length || !app.state.busy)
   assert(mcpName, 'MCP tool not offered to model')
   assert.equal(language, 'en')
+  assert(progressRule, 'Agent instructions must limit repeated progress announcements')
   assert(!brewResult)
   const mcpRequest = app.state.permissions[0]
   const tool = app.state.history.at(-1)?.tasks.at(-1)
@@ -371,6 +402,11 @@ try {
   await until(() => app.state.services.some((s) => s.name === 'cafe' && s.status === 'connected'))
   for (const allow of [false, true]) {
     edit = true
+    let visibleDuringTurn = false
+    const off = app.subscribe(() => {
+      if (app.state.busy && app.state.history.at(-1)?.changes?.some((f) => f.file.endsWith('hello.txt')))
+        visibleDuringTurn = true
+    })
     await app.dispatch({ type: 'send', text: 'Change one to two' })
     await until(() => !!app.state.permissions.length || !app.state.busy)
     assert.equal(await Bun.file(target).text(), 'one\n')
@@ -378,8 +414,11 @@ try {
     assert.equal(permission?.action, 'edit')
     assert.equal(app.state.history.at(-1)?.tasks.at(-1)?.detail, target)
     assert.match(permission.files?.[0]?.patch ?? '', /-one\n\+two/)
+    assert.equal(visibleDuringTurn, false)
     await app.dispatch({ type: 'reply', id: permission.id, allow })
     await until(() => !app.state.busy)
+    off()
+    assert.equal(visibleDuringTurn, allow)
     assert.equal((await Bun.file(target).text()).trim(), allow ? 'two' : 'one')
     if (allow) assert.match(app.state.changes[0]?.patch ?? '', /-one\n\+two/)
     assert.equal(app.state.history.at(-1)?.changes?.length ?? 0, allow ? 1 : 0)
@@ -404,8 +443,15 @@ try {
   assert.equal(app.state.permissions.length, 0, 'Auto read')
   assert.equal(app.state.history.at(-1)?.tasks[0]?.status, 'done')
   edit = true
+  let liveEdit = false
+  const offEdit = app.subscribe(() => {
+    if (app.state.busy && /-one\n\+two/.test(app.state.history.at(-1)?.changes?.[0]?.patch ?? ''))
+      liveEdit = true
+  })
   await app.dispatch({ type: 'send', text: 'Auto local edit' })
   await until(() => !app.state.busy || !!app.state.permissions.length)
+  offEdit()
+  assert(liveEdit)
   assert.equal(app.state.permissions.length, 0, 'Auto local edit')
   assert.equal(await Bun.file(target).text(), 'two\n')
   assert.match(app.state.history.at(-1)?.changes?.[0]?.patch ?? '', /-one\n\+two/)
@@ -433,6 +479,13 @@ try {
     await until(() => !bypass.state.busy || !!bypass.state.permissions.length)
     assert.equal(bypass.state.permissions.length, 0)
     assert.ok(brewResult)
+    const cup = join(dir, 'cup.txt')
+    nextTool = { name: 'write', args: { path: cup, content: 'coffee\n' } }
+    await bypass.dispatch({ type: 'send', text: 'Write coffee' })
+    await until(() => !bypass.state.busy || !!bypass.state.permissions.length)
+    assert.equal(bypass.state.permissions.length, 0)
+    assert.equal(await Bun.file(cup).text(), 'coffee\n')
+    assert(bypass.state.changes.some((f) => f.file.endsWith('cup.txt') && f.patch.includes('+coffee')))
     nextTool = { name: 'shell', args: { command: 'exit 7' } }
     await bypass.dispatch({ type: 'send', text: 'Check process exit status' })
     await until(() => !bypass.state.busy || !!bypass.state.permissions.length)

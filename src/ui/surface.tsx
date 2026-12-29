@@ -4,7 +4,7 @@ import { onResize, useKeyboard, usePaste, useRenderer } from '@opentui/solid'
 import { createSignal, onCleanup } from 'solid-js'
 
 import profile from '../../assets/windows-terminal.json'
-import { clipboardFor } from './clipboard'
+import { clipboardFor, pastedImage } from './clipboard'
 
 export function viewport(renderer: CliRenderer, profileID = process.env.WT_PROFILE_ID) {
   const size = renderer.resolution
@@ -134,6 +134,10 @@ export function Surface(props: {
   })
   usePaste((e) => {
     e.preventDefault()
+    if (e.metadata?.mimeType?.startsWith('image/')) {
+      if (!props.startup()) send({ type: 'image', uri: pastedImage(e.metadata.mimeType, e.bytes) ?? '' })
+      return
+    }
     send({ type: 'insert', text: new TextDecoder().decode(e.bytes) })
   })
   function mouse(e: MouseEvent) {
@@ -207,6 +211,10 @@ export function startSurface(
     }
     function receive(value: unknown) {
       if (stopped || !value || typeof value !== 'object' || !('type' in value)) return
+      if (value.type === 'paste-image' && 'id' in value && clipboard) {
+        void clipboard.readImage().then((uri) => send({ type: 'pasted-image', id: value.id, uri }))
+        return
+      }
       if (
         value.type === 'copy' &&
         'id' in value &&

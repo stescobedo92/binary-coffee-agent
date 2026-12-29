@@ -98,6 +98,7 @@ test('keyboard tabs and reopening preserve drafts', async () => {
     keyboard.pressKey('w', { ctrl: true })
     await ui.renderOnce()
     expect(app.state.open).toEqual(['2'])
+    expect(ui.captureCharFrame()).toContain('1 abierta')
     expect(ui.captureCharFrame()).toContain('otro texto')
     for (let i = 0; i < 2; i++) {
       const rows = ui.captureCharFrame().split('\n')

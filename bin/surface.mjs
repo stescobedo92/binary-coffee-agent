@@ -8,13 +8,13 @@ export function connectSurface(child) {
     painting = false,
     closed = false
   let last
-  let copyID = 0
-  const copies = new Map()
+  let clipboardID = 0
+  const clipboard = new Map()
   async function stop() {
     if (closed) return
     closed = true
     clearTimeout(timer)
-    for (const finish of copies.values()) finish(false)
+    for (const finish of clipboard.values()) finish()
     await browser?.close().catch(() => {})
     if (child.connected) child.send({ type: 'fallback' }, () => {})
   }
@@ -65,28 +65,30 @@ export function connectSurface(child) {
     })
     await restrict(context, url)
     page = await context.newPage()
-    await page.exposeBinding('copyCoffee', ({ frame }, text) => {
+    function requestClipboard(frame, type, text) {
       if (
         frame !== page.mainFrame() ||
         new URL(frame.url()).origin !== new URL(url).origin ||
-        typeof text !== 'string' ||
+        (type === 'copy' && typeof text !== 'string') ||
         !child.connected
       )
-        return false
+        return
       return new Promise((resolve) => {
-        const id = ++copyID
-        const finish = (ok) => {
+        const id = ++clipboardID
+        const finish = (value) => {
           clearTimeout(timeout)
-          copies.delete(id)
-          resolve(ok)
+          clipboard.delete(id)
+          resolve(value)
         }
-        const timeout = setTimeout(() => finish(false), 4000)
-        copies.set(id, finish)
-        child.send({ type: 'copy', id, text }, (error) => {
-          if (error) finish(false)
+        const timeout = setTimeout(finish, 5000)
+        clipboard.set(id, finish)
+        child.send({ type, id, text }, (error) => {
+          if (error) finish()
         })
       })
-    })
+    }
+    await page.exposeBinding('copyCoffee', ({ frame }, text) => requestClipboard(frame, 'copy', text))
+    await page.exposeBinding('pasteCoffee', ({ frame }) => requestClipboard(frame, 'paste-image'))
     await bindAuth(page, () => {
       if (child.connected) child.send('open-auth', () => {})
     })
@@ -151,6 +153,12 @@ export function connectSurface(child) {
       case 'insert':
         await page.keyboard.insertText(input.text)
         break
+      case 'image':
+        await page.evaluate(
+          (uri) => document.dispatchEvent(new CustomEvent('bncf-image', { detail: uri })),
+          input.uri,
+        )
+        break
       case 'key':
         await page.keyboard.press(input.key).catch(() => {})
         break
@@ -170,7 +178,8 @@ export function connectSurface(child) {
   let work = Promise.resolve()
   return (message) => {
     if (message.type === 'close') return stop()
-    if (message.type === 'copied') return copies.get(message.id)?.(message.ok)
+    if (message.type === 'copied') return clipboard.get(message.id)?.(message.ok)
+    if (message.type === 'pasted-image') return clipboard.get(message.id)?.(message.uri)
     work = work
       .then(() => {
         if (!closed) return handle(message)

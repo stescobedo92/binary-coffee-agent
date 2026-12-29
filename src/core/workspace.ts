@@ -162,6 +162,7 @@ export class Workspace {
   }
   private add(session: Session, existing?: string, unread = false) {
     const id = existing ?? String(this.counter + 1)
+    if (this.store?.image) session.media.load = (image) => this.store?.image?.(id, image)
     this.counter = Math.max(this.counter, Number(id))
     if (!existing) this.dirty.add(id)
     const entry = {
@@ -214,6 +215,8 @@ export class Workspace {
         changed,
         removed,
       )
+      if (this.store.image)
+        for (const item of changed) this.entries.get(item.id)?.session.media.pending.clear()
       this.dirty.clear()
       this.layoutChanged = false
       this.saveError = undefined
@@ -284,6 +287,12 @@ export class Workspace {
       this.publish()
     }
     await ready
+  }
+  image(id: string) {
+    return this.current.media.get(id)
+  }
+  get authURL() {
+    return this.current.state.auth?.url
   }
   setDraft(text: string, source = this.active) {
     const entry = this.entries.get(source)

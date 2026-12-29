@@ -9,6 +9,7 @@ interface Snapshot {
 }
 interface Transport {
   live: boolean
+  image(session: string, id: string): Promise<Blob>
   icon(id: string, light: boolean): string
   snapshot(rev: number, source: string, action?: TabAction): Promise<Snapshot | undefined>
 }
@@ -19,23 +20,57 @@ export function connect(): Transport {
   const token = location.hash.slice(1) || sessionStorage.getItem('bncf') || ''
   history.replaceState(null, '', '/')
   sessionStorage.setItem('bncf', token)
+  let cache: Snapshot | undefined
   return {
     live: true,
+    async image(session, id) {
+      const res = await fetch('/image/' + encodeURIComponent(id), {
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'X-Bncf-Session': session,
+        },
+      })
+      if (!res.ok) throw Error('Image unavailable')
+      return await res.blob()
+    },
     icon: (id, light) => '/icon/' + encodeURIComponent(id) + (light ? '?light' : ''),
     async snapshot(rev, source, action) {
+      const base =
+        !action && cache?.revision === rev && cache.state.active === source && cache.state.busy
+          ? cache
+          : undefined
       const res = await fetch(action ? '/action' : '/state?v=' + rev, {
         method: action ? 'POST' : 'GET',
         headers: {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
           'X-Bncf-Session': source,
+          ...(base ? { 'X-Bncf-Base': String(rev) } : {}),
         },
         keepalive: action?.type === 'draft' && action.text.length <= 14000,
         body: action ? JSON.stringify(action) : undefined,
       })
       if (res.status === 204 || res.status === 409) return
       if (!res.ok) throw Error('Session unavailable')
-      return (await res.json()) as Snapshot
+      const data = await res.json()
+      if (data.partial) {
+        if (!base || data.state.active !== source) return
+        const { models, skills, agents, changes, connections, history } = base.state
+        const turn = { ...data.state.history[0], changes: history.at(-1)?.changes }
+        data.state = {
+          ...data.state,
+          models,
+          skills,
+          agents,
+          changes,
+          connections,
+          history: [...history.slice(0, -1), turn],
+        }
+        data.files = base.files
+        data.motion = base.motion
+      }
+      if (!cache || cache.revision <= data.revision) cache = data
+      return data as Snapshot
     },
   }
 }
@@ -60,6 +95,11 @@ function offline(icons: Record<string, string[]>): Transport {
   let revision = 0
   return {
     live: false,
+    async image(session, id) {
+      const uri = session === app.state.active && app.image(id)
+      if (!uri) throw Error('Image unavailable')
+      return await (await fetch(uri)).blob()
+    },
     icon: (id, light) => (icons[id] ?? icons.custom!)[light ? 1 : 0]!,
     async snapshot(_, source, action) {
       await ready

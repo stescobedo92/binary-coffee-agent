@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test'
 import { failureKind, questionForm, readTodos, shellFailure } from '../src/engines/agent-tools'
 import { validAction } from '../src/web/server'
 import { context7Access, mcpServers } from '../src/engines/mcp'
-import { activityHeading, todoCount, turnParts } from '../src/ui/menu'
+import { activityHeading, todoCount, toolIcon, turnParts, taskDetail } from '../src/ui/menu'
 import type { Task } from '../src/core/engine'
 
 test('nonzero shell exits are failures even if the tool itself ran', () => {
@@ -36,6 +36,40 @@ test('an activity changes headings at todo boundaries even without intervening p
     count: '2 acciones',
   })
   expect(activityHeading(tasks.slice(3), 'es').count).toBe('1 acción')
+})
+
+test('repeated notices between tools fold without losing a new result or the final answer', () => {
+  const intro = "I'll update the files."
+  const result = 'Updated the first file.'
+  const text = intro + '\n\n' + intro + result + intro
+  const tasks: Task[] = [intro.length, intro.length * 2 + 2, text.length - intro.length].map(
+    (offset, i) => ({
+      id: String(i),
+      name: 'edit',
+      status: 'done',
+      offset,
+    }),
+  )
+  const parts = turnParts({
+    tasks,
+    prompt: 'Update',
+    agent: 'Developer',
+    text,
+    model: { id: 'test', label: 'Test', icon: 'test', provider: 'test', context: 0 },
+  })
+  expect(parts).toEqual([intro, tasks.slice(0, 2), result, tasks.slice(2), intro])
+  expect(toolIcon(tasks[0]!)?.symbol).toBe('edit-pen')
+  expect(toolIcon({ ...tasks[0]!, name: 'read' })?.symbol).toBe('read-book')
+  expect(toolIcon({ ...tasks[0]!, name: 'shell' })?.symbol).toBe('terminal')
+  expect(toolIcon({ ...tasks[0]!, server: 'test' })).toBeUndefined()
+})
+
+test('file activity uses project-relative details only for descendants', () => {
+  const edit: Task = { id: '1', name: 'edit', status: 'done', detail: 'C:/Work/src/file.ts' }
+  expect(taskDetail(edit, 'c:\\work')).toBe('src/file.ts')
+  expect(taskDetail(edit, 'C:/Wor')).toBe(edit.detail)
+  expect(taskDetail({ ...edit, detail: '/src/index.ts' }, '/src/')).toBe('index.ts')
+  expect(taskDetail({ ...edit, name: 'shell' }, 'C:/Work')).toBe(edit.detail)
 })
 
 test('task progress counts approved work and omits cancelled items', () => {

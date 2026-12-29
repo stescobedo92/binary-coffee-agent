@@ -24,12 +24,22 @@ import {
   type Answer,
 } from './engine'
 import type { SavedSession } from './snapshot'
+import {
+  SessionImages,
+  imageInput,
+  imageLabel,
+  imageLimit,
+  maxImageTotal,
+  prepareImage,
+  type ImageRef,
+} from './images'
 
-export type QueuedMessage = { id: string; text: string; skill?: string }
+export type QueuedMessage = { id: string; text: string; skill?: string; images?: ImageRef[] }
 export const queueLimit = 20
 
 export interface Turn {
   prompt: string
+  images?: ImageRef[]
   effort?: string
   mode?: Mode
   agent: string
@@ -70,6 +80,8 @@ export interface State extends Catalog, ProjectLocation {
   changes: Change[]
   error?: string
   draft: string
+  images: ImageRef[]
+  imageError?: string
   queued: QueuedMessage[]
   queuePaused: boolean
   connections: Connection[]
@@ -87,7 +99,9 @@ export type Action =
   | { type: 'mcp'; server: string; connect: boolean }
   | { type: 'auth'; id: string; secret?: string }
   | { type: 'cancelAuth' }
-  | { type: 'send'; text: string; skill?: string }
+  | { type: 'send'; text: string; skill?: string; imageIDs?: string[] }
+  | { type: 'attach'; uri: string }
+  | { type: 'detach'; id: string }
   | { type: 'unqueue'; id: string }
   | { type: 'resumeQueue' }
   | { type: 'reply'; id: string; allow: boolean }
@@ -98,6 +112,7 @@ export type Action =
 
 export class Session {
   readonly state: State
+  readonly media = new SessionImages()
   private listeners = new Set<() => void>()
   private deciding = new Set<string>()
   private switchingServers = new Set<string>()
@@ -136,6 +151,7 @@ export class Session {
       todos: [],
       changes: [],
       draft: '',
+      images: [],
       queued: [],
       queuePaused: false,
       connections: [],
@@ -170,6 +186,7 @@ export class Session {
         history: saved.history,
         changes: latestChanges(saved.history),
         draft: saved.draft,
+        images: saved.images ?? [],
         queued: saved.queued ?? [],
         // Approval settings and project trust can change across launches.
         queuePaused: !!saved.queued?.length,
@@ -191,6 +208,8 @@ export class Session {
       history,
       todos: this.state.todos,
       draft,
+      images: this.state.images.length ? this.state.images : undefined,
+      imageUpdates: this.media.pending.size ? this.media.pending : undefined,
       queued: this.state.queued.length ? this.state.queued : undefined,
       reference: this.reference,
       interrupted: busy,
@@ -397,13 +416,43 @@ export class Session {
           : 'Queue paused. Check the available model, agent or skill.'
       return false
     }
+    const files = this.files(next.images)
+    if (!files) {
+      s.queuePaused = true
+      return false
+    }
     s.queuePaused = false
     s.queued.shift()
-    this.begin(next)
+    this.begin(next, files)
     return true
   }
 
-  private begin({ text, skill }: Pick<QueuedMessage, 'text' | 'skill'>) {
+  private files(refs?: ImageRef[]) {
+    const files: string[] = []
+    for (const ref of refs ?? []) {
+      let uri
+      try {
+        uri = this.media.get(ref.id)
+      } catch {
+        this.state.error =
+          this.state.lang === 'es'
+            ? 'No se pudo leer la imagen guardada.'
+            : 'Could not read the saved image.'
+        return
+      }
+      if (!imageInput(uri) || this.state.model?.vision === false) {
+        this.state.error =
+          this.state.lang === 'es'
+            ? 'Revisa los adjuntos y elige un modelo que acepte imágenes.'
+            : 'Check the attachments and select a model that supports images.'
+        return
+      }
+      files.push(uri)
+    }
+    return files
+  }
+
+  private begin({ text, skill, images }: Omit<QueuedMessage, 'id'>, files: string[]) {
     const s = this.state
     const { model, agent, effort, mode, lang } = s
     if (!model || !agent) return
@@ -415,6 +464,7 @@ export class Session {
     s.updatedAt = s.startedAt
     const turn: Turn = {
       prompt: text,
+      images,
       effort: effort ?? model.defaultEffort,
       mode: executionMode(mode),
       agent: agent.name,
@@ -428,6 +478,7 @@ export class Session {
     void this.engine
       .send({
         text,
+        images: files.length ? files : undefined,
         effort,
         auto: mode === 'auto',
         model,
@@ -484,7 +535,38 @@ export class Session {
           this.cancelling = false
           throw error
         }
+      } else if (action.type === 'attach') {
+        s.imageError = undefined
+        try {
+          if (s.images.length >= imageLimit) {
+            s.imageError =
+              s.lang === 'es' ? 'Máximo 8 imágenes por mensaje.' : 'Up to 8 images per message.'
+            return this.publish()
+          }
+          const file = await prepareImage(action.uri)
+          if (this.closed) return
+          if (
+            s.images.length >= imageLimit ||
+            s.images.reduce((n, img) => n + img.bytes, file.bytes) > maxImageTotal
+          ) {
+            s.imageError =
+              s.lang === 'es'
+                ? 'Máximo 8 imágenes y 16 MB por mensaje.'
+                : 'Up to 8 images and 16 MB per message.'
+          } else s.images = [...s.images, this.media.add(file)]
+        } catch {
+          s.imageError =
+            s.lang === 'es' ? 'Imagen no válida o demasiado grande.' : 'Invalid or oversized image.'
+        }
+      } else if (action.type === 'detach') {
+        const image = s.images.find((image) => image.id === action.id)
+        if (!image) return
+        this.media.remove(image)
+        s.imageError = undefined
+        s.images = s.images.filter((item) => item !== image)
       } else if (action.type === 'unqueue') {
+        for (const image of s.queued.find((item) => item.id === action.id)?.images ?? [])
+          this.media.remove(image)
         s.queued = s.queued.filter((item) => item.id !== action.id)
         if (!s.queued.length) s.queuePaused = false
       } else if (action.type === 'resumeQueue') {
@@ -498,14 +580,34 @@ export class Session {
         )
           return
       } else if (action.type === 'send') {
-        const text = safeText(action.text).trim()
-        if (!this.ready || this.resetInProgress || !text || !s.model || !s.agent || text.length > 64000)
+        const images = s.images.length ? s.images : undefined
+        if (
+          (action.imageIDs?.length ?? 0) !== s.images.length ||
+          s.images.some((img, i) => img.id !== action.imageIDs?.[i])
+        )
+          return
+        const text = [...s.images.map((_, i) => imageLabel(i)), safeText(action.text).trim()]
+          .join(' ')
+          .trim()
+        if (
+          !this.ready ||
+          this.resetInProgress ||
+          !text ||
+          !s.model ||
+          !s.agent ||
+          action.text.length > 64000
+        )
           return
         if (action.skill && !s.skills.some((sk) => sk.id === action.skill)) return
         if (s.busy && s.queued.length >= queueLimit) return
+        // A queued image will be loaded at admission, not twice.
+        const files = s.busy && s.model.vision !== false ? [] : this.files(images)
+        if (!files) return this.publish()
         s.draft = ''
-        if (!s.busy) return this.begin({ text, skill: action.skill })
-        s.queued.push({ id: crypto.randomUUID(), text, skill: action.skill })
+        s.imageError = undefined
+        s.images = []
+        if (!s.busy) return this.begin({ text, skill: action.skill, images }, files)
+        s.queued.push({ id: crypto.randomUUID(), text, skill: action.skill, images })
       } else if (this.ready && !s.busy && !this.resetInProgress) {
         switch (action.type) {
           case 'mcp': {
@@ -587,6 +689,8 @@ export class Session {
             } finally {
               this.resetInProgress = false
             }
+            for (const item of [...s.history, ...s.queued])
+              for (const ref of item.images ?? []) this.media.remove(ref)
             Object.assign(s, {
               history: [],
               queued: [],

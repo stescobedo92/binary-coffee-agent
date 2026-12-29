@@ -4,6 +4,8 @@ import { ago, checkLabel, grouped, groupLabel, groupOf } from '../core/review'
 import { localizedView } from '../engines/demo'
 import { lines, splitRows, type SplitLine } from '../ui/diff'
 import { connect } from './transport'
+import { attachments } from './attachments'
+import { imageLabel } from '../core/images'
 import { queueLimit } from '../core/session'
 import { startupKey, startupText, type ProjectChoice } from '../core/startup'
 import { version } from '../../package.json'
@@ -22,11 +24,14 @@ import {
   menu,
   accountLabel,
   subscriptionStatus,
+  sessionCount,
   filter,
   initialChoice,
   isMenu,
   nextMode,
   taskName,
+  taskDetail,
+  toolIcon,
   taskTime,
   turnParts,
   taskStatus,
@@ -273,6 +278,7 @@ function notify(text: string, ok: boolean) {
     notice.hidden = true
   }, 1700)
 }
+const pictures = attachments(() => state, t, sync, transport.image, notify)
 function actionIcon(id: string, label: string) {
   const b = node('button', 'tool ' + id, symbolIcon(id))
   b.title = label
@@ -391,6 +397,7 @@ function comparison(rows: CodeBlock['rows'], language: string) {
   }
   return code
 }
+const patchSources = new WeakMap<HTMLElement, CodeBlock>()
 function codeBox(f: CodeBlock, id: string, change = false) {
   const plain = !change && !f.additions && !f.deletions
   const open = !foldedCode.has(id)
@@ -428,6 +435,7 @@ function codeBox(f: CodeBlock, id: string, change = false) {
   )
   const box = node('div', 'patch' + (change ? '' : ' snippet') + (plain ? ' example' : ''), bar)
   if (change) {
+    patchSources.set(box, f)
     box.dataset.file = f.name
     box.dataset.changeKey = id
   }
@@ -473,10 +481,20 @@ function codeBox(f: CodeBlock, id: string, change = false) {
   box.append(code)
   return box
 }
-function patch(f: Change, key: string) {
+function patch(f: Change, key: string, mounted?: Map<string, HTMLElement>) {
+  const id = key + '/patch/' + f.file
+  const box = mounted?.get(id)
+  const prior = box && patchSources.get(box)
+  if (
+    box &&
+    prior?.source === f.patch &&
+    prior.additions === f.additions &&
+    prior.deletions === f.deletions
+  )
+    return box
   return codeBox(
     { ...f, source: f.patch, rows: lines(f.patch), name: f.file, language: f.file },
-    key + '/patch/' + f.file,
+    id,
     true,
   )
 }
@@ -575,12 +593,21 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
       'step-mark ' + (waiting ? 'waiting' : task.status),
       waiting ? '!' : { running: '◌', done: '✓', failed: '×' }[task.status],
     )
-    const label = span('step-name', taskName(task))
+    const icon = toolIcon(task)
+    const status = taskStatus(state, task)
+    const label = span('step-name', icon ? symbolIcon(icon.symbol) : taskName(task))
+    label.title = taskName(task) + ' · ' + status
+    label.setAttribute('aria-label', label.title)
     const time = span('step-time', taskTime(task))
     if (task.status === 'running' && task.startedAt) time.dataset.started = String(task.startedAt)
     const row = node('div', 'step ' + (waiting ? 'waiting' : task.status), marker, label)
-    if (task.detail) row.append(span('step-details', task.detail))
-    row.append(span('step-state', taskStatus(state, task)), time)
+    if (task.detail) {
+      const detail = span('step-details', taskDetail(task, state.path) ?? task.detail)
+      detail.title = task.detail
+      row.append(detail)
+    }
+    if (waiting || task.status === 'failed') row.append(span('step-state', status))
+    row.append(time)
     group.append(row)
   }
   return group
@@ -610,6 +637,14 @@ function transcript(autoscroll = true, force = false) {
       : 0
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   const wasWaiting = log.querySelector('.decision') !== null
+  // Preserve folded state, horizontal scroll and syntax highlighting when a
+  // confirmed patch is unchanged while the agent streams the rest of its reply.
+  const mounted = new Map<string, HTMLElement>()
+  if (prior?.busy && prior.count === count) {
+    const reply = log.children[count * 2 - 1]
+    for (const box of reply?.querySelectorAll<HTMLElement>('[data-change-key]') ?? [])
+      mounted.set(box.dataset.changeKey!, box)
+  }
   const content = document.createDocumentFragment()
   if (!state.history.length) {
     const cup = span('cup', span('brand-mark'))
@@ -657,7 +692,14 @@ function transcript(autoscroll = true, force = false) {
   for (let turnIndex = start; turnIndex < count; turnIndex++) {
     const turn = state.history[turnIndex]!
     const prompt = span('')
-    for (const part of turn.prompt.split(/(@[\w./-]+)/g))
+    const refs = turn.images ?? []
+    const prefix = refs.map((_, i) => imageLabel(i)).join(' ')
+    for (let i = 0; i < refs.length; i++) prompt.append(pictures.label(refs, i), ' ')
+    const text =
+      prefix && turn.prompt.startsWith(prefix)
+        ? turn.prompt.slice(prefix.length).trimStart()
+        : turn.prompt
+    for (const part of text.split(/(@[\w./-]+)/g))
       prompt.append(part.startsWith('@') ? span('link', part) : part)
     const key = state.active + '/' + turnIndex
     const reply = node('div', 'reply')
@@ -680,9 +722,8 @@ function transcript(autoscroll = true, force = false) {
     if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
     const latest = turn === state.history.at(-1)
     const ask = latest ? state.permissions[0] : undefined
-    const changes = ask?.files?.length ? ask.files : (turn.changes ?? [])
-    for (const f of changes)
-      reply.append(patch(f, ask?.files?.length ? key + '/request/' + ask.id : key))
+    for (const f of turn.changes ?? []) reply.append(patch(f, key, mounted))
+    if (ask) for (const f of ask.files ?? []) reply.append(patch(f, key + '/request/' + ask.id))
     if (latest) {
       if (ask) {
         const tool = turn.tasks.find(
@@ -715,7 +756,7 @@ function transcript(autoscroll = true, force = false) {
         node(
           'div',
           'pos',
-          changes.length
+          turn.changes?.length
             ? t('✓ Cambio aplicado en la simulación.', '✓ Change applied in the simulation.')
             : t('Cambio descartado', 'Change discarded'),
         ),
@@ -809,7 +850,13 @@ function rowFor(item: SessionInfo) {
           : item.summary || (busy ? t('Preparando…', 'Brewing…') : item.model?.id)
   const indicator = span('indicator ' + group)
   const body = span('session-body', span('session-name', name))
-  if (note) body.append(span('summary', note))
+  const closed = !state.open.includes(item.id)
+  if (note || closed) {
+    const summary = span('summary')
+    if (closed) summary.append(span('tab-closed', t('Pestaña cerrada', 'Tab closed')), note ? ' · ' : '')
+    summary.append(note || '')
+    body.append(summary)
+  }
   if (item.pulls?.length) {
     const links = span('pulls')
     for (const ref of item.pulls) {
@@ -829,7 +876,9 @@ function rowFor(item: SessionInfo) {
   }
   const b = button('select', 'session', indicator, body, when)
   b.dataset.id = item.id
-  b.title = [name, note, item.model?.id].filter(Boolean).join(' · ')
+  b.title = [closed && t('Reabrir pestaña', 'Reopen tab'), name, note, item.model?.id]
+    .filter(Boolean)
+    .join(' · ')
   if (item.id === state.active) {
     b.setAttribute('aria-current', 'true')
     b.classList.add('active')
@@ -945,6 +994,7 @@ function navigation() {
   const nextSessions = JSON.stringify([
     state.lang,
     state.active,
+    state.open,
     state.sessions.map((item) => [
       item.id,
       item.title,
@@ -960,7 +1010,7 @@ function navigation() {
   ])
   if (sessionKey !== nextSessions) {
     sessionKey = nextSessions
-    el('sessionCount').textContent = String(state.sessions.length)
+    el('sessionCount').textContent = sessionCount(state, state.lang)
     sessionList(el('tabs').querySelector('[aria-selected=true]')?.id !== 'tab-' + state.active)
   }
   if (tabKey === nextTabs) return
@@ -1031,7 +1081,7 @@ function sidebar() {
   const info = el('overview')
   const used = percent(state)
   const tasks = state.history.at(-1)?.tasks ?? []
-  const changes = state.permissions[0]?.files?.length ? state.permissions[0].files : state.changes
+  const changes = state.changes
   const key = JSON.stringify([
     state.active,
     state.lang,
@@ -1130,7 +1180,7 @@ function sidebar() {
           'showDiff',
           '',
           symbolIcon('file'),
-          span('name', f.file.split('/').at(-1)!),
+          span('name', f.file.split(/[\\/]/).at(-1)!),
           space(),
           ...stats(f),
         )
@@ -1233,8 +1283,13 @@ function drawQueue() {
         span(i ? 'quiet' : 'accent', (i ? '↳' : label) + ' ' + (i + 1) + '/' + state.queued.length),
         preview,
       )
+      if (!i && !state.queuePaused) {
+        row.append(
+          span('auto-send', t('Se enviará al terminar el turno', 'Sends automatically after this turn')),
+        )
+      }
       if (!i && state.queuePaused && !state.busy) {
-        const resume = node('button', 'link', t('Reanudar', 'Resume'))
+        const resume = node('button', 'link resume', t('Reanudar', 'Resume') + ' · Ctrl ↵')
         resume.onclick = () => {
           void sync({ type: 'resumeQueue' })
           input.focus({ preventScroll: true })
@@ -1267,9 +1322,15 @@ function progress() {
     const value = duration(Date.now() - Number(time.dataset.started))
     if (value !== time.textContent) time.textContent = value
   }
-  const { label, info } = activity(state)
+  const { label, info, tool } = activity(state)
   const phase = el('phase')
-  if (phase.textContent !== label + '…') phase.textContent = label + '…'
+  const icon = tool && toolIcon(tool)
+  const title = tool ? label + ' · ' + taskName(tool) : label + '…'
+  if (phase.title !== title) {
+    phase.title = title
+    phase.setAttribute('aria-label', title)
+    phase.replaceChildren(icon ? symbolIcon(icon.symbol) : title)
+  }
   const line = '(' + info + ')'
   if (el('metrics').textContent !== line) el('metrics').textContent = line
   clock ??= setInterval(progress, 1000)
@@ -1383,7 +1444,7 @@ function drawStartup() {
 function updateSendButton() {
   if (!state) return
   const button = el<HTMLButtonElement>('sendButton')
-  const stop = state.busy && !input.value.trim()
+  const stop = state.busy && !input.value.trim() && !state.images.length
   const action = stop ? 'stop' : 'submit'
   const title = stop
     ? t('Detener turno', 'Stop turn')
@@ -1477,6 +1538,7 @@ function draw() {
   if (state.startup) return drawStartup()
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   drawControls()
+  pictures.draw()
   updateSendButton()
   progress()
   navigation()
@@ -1654,9 +1716,20 @@ function insert(text: string) {
   void saveDraft()
   input.focus()
 }
+let waitingForImages = false
 async function submit() {
   if (!state || state.loading) return
-  if (!input.value.trim()) {
+  const work = pictures.pending()
+  if (work) {
+    if (waitingForImages) return
+    waitingForImages = true
+    const source = state.active,
+      draft = input.value
+    const ok = await work
+    waitingForImages = false
+    if (!ok || source !== state.active || input.value !== draft || pictures.pending()) return
+  }
+  if (!input.value.trim() && !state.images.length) {
     if (!state.model) command('connect')
     return
   }
@@ -1684,6 +1757,14 @@ async function submit() {
   }
   if (!state.model) return command('models')
   if (!state.agent || input.value.length > 64000) return
+  if (result.type === 'send' && state.images.length) {
+    if (state.model.vision === false)
+      return notify(
+        t('Elige un modelo que acepte imágenes.', 'Select a model that supports images.'),
+        false,
+      )
+    result.imageIDs = state.images.map((ref) => ref.id)
+  }
   if (state.busy && state.queued.length >= queueLimit)
     return notify(
       t(
@@ -1813,7 +1894,7 @@ dialog.onclose = () => {
   }
 }
 document.addEventListener('keydown', (e) => {
-  if (!state || e.isComposing) return
+  if (!state || e.isComposing || pictures.keydown(e)) return
   const key = e.key
   if (state.startup) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || state.startup.phase !== 'ask') return
@@ -1889,6 +1970,8 @@ document.addEventListener('keydown', (e) => {
     if (state.permissions.length) command('deny')
     else void sync({ type: 'cancel' })
   } else if (key === 'Enter' && e.ctrlKey && state.permissions.length) command('allow')
+  else if (key === 'Enter' && e.ctrlKey && !state.busy && state.queuePaused && e.target === input)
+    void sync({ type: 'resumeQueue' })
   else if (key === 'Tab' && e.shiftKey && e.target === input) command('cycle')
   else if (key === 'Enter' && !e.shiftKey && e.target === input) void submit()
   else if (

@@ -1,6 +1,7 @@
 import type { Client } from '../core/application'
 import { lines, splitRows, type SplitLine } from './diff'
-import { clipboardFor } from './clipboard'
+import { clipboardFor, pastedImage } from './clipboard'
+import { imageLabel } from '../core/images'
 import { queueLimit, type Turn } from '../core/session'
 import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
@@ -31,11 +32,14 @@ import {
   filter,
   initialChoice,
   accountLabel,
+  sessionCount,
   isMenu,
   menu,
   modes,
   modeName,
   taskName,
+  taskDetail,
+  toolIcon,
   taskStatus,
   todoMark,
   todoCount,
@@ -128,12 +132,14 @@ export function Terminal(props: {
   const auth = () => (view() === 'connect' ? s().auth : undefined)
   let restoring = false
   const [hasText, setHasText] = createSignal(!!props.app.state.draft.trim())
-  const showStop = () => s().busy && !hasText()
+  const showStop = () => s().busy && !hasText() && !s().images.length
   const collapsed = new Set<string>()
+  const [imageStatus, setImageStatus] = createSignal('')
   const off = props.app.subscribe(() => {
     const next = props.app.state
     const upgraded = next.engine !== s().engine
     if (next.active !== s().active || upgraded) {
+      setImageStatus('')
       if (upgraded) collapsed.clear()
       secret('')
       if (diff()) collapsed.delete(s().active)
@@ -186,9 +192,10 @@ export function Terminal(props: {
   const permission = () => s().permissions[0]
   const turnFiles = (item: Turn) => {
     const preview = item === turn() ? permission()?.files : undefined
-    return preview?.length ? preview : diff() ? item.changes : undefined
+    const confirmed = diff() ? item.changes : undefined
+    return preview?.length ? [...(confirmed ?? []), ...preview] : confirmed
   }
-  const sidebarFiles = () => (permission()?.files?.length ? permission()!.files! : s().changes)
+  const sidebarFiles = () => s().changes
   function revealChange(file: string) {
     showDiff(true)
     const history = s().history
@@ -315,10 +322,46 @@ export function Terminal(props: {
     if (item.action) void send(item.action)
     if (item.insert) input.insertText(item.insert)
   }
+  let attaching: Promise<void> | undefined
+  function pasteImage(read = clipboard.readImage) {
+    if (view() || s().loading) return
+    const source = s().active
+    setImageStatus(t('Preparando imagen…', 'Preparing image…'))
+    const work = (attaching ?? Promise.resolve())
+      .then(async () => {
+        if (source !== s().active) return
+        const uri = await read()
+        if (source !== s().active) return
+        if (!uri)
+          return void setImageStatus(
+            t('Copia una imagen y pulsa Alt+V.', 'Copy an image and press Alt+V.'),
+          )
+        await send({ type: 'attach', uri }, source)
+        if (source === s().active) setImageStatus(s().imageError ?? '')
+      })
+      .finally(() => {
+        if (attaching === work) {
+          attaching = undefined
+          if (source !== s().active) setImageStatus('')
+        }
+      })
+    attaching = work
+  }
+  function detach(id: string) {
+    setImageStatus('')
+    void send({ type: 'detach', id })
+  }
   function submit() {
     if (view() || s().loading) return
     const value = input.plainText
-    if (!value.trim()) {
+    if (attaching) {
+      const source = s().active
+      void attaching.then(() => {
+        if (!attaching && !imageStatus() && source === s().active && input.plainText === value) submit()
+      })
+      return
+    }
+    if (!value.trim() && !s().images.length) {
       if (!s().model) open('connect')
       return
     }
@@ -337,6 +380,14 @@ export function Terminal(props: {
     if (!s().model) return open('models')
     if (!s().agent || value.length > 64000) return
     if (s().busy && s().queued.length >= queueLimit) return
+    if (result.type === 'send' && s().images.length) {
+      if (s().model?.vision === false) {
+        setImageStatus(t('Elige un modelo que acepte imágenes.', 'Select a model that supports images.'))
+        return
+      }
+      result.imageIDs = s().images.map((ref) => ref.id)
+    }
+    setImageStatus('')
     input.setText('')
     void send(result)
     transcript.scrollTo(Infinity)
@@ -351,6 +402,12 @@ export function Terminal(props: {
     void send({ type: 'auth', id, secret: value })
   }
   usePaste((e) => {
+    if (e.metadata?.mimeType?.startsWith('image/')) {
+      e.preventDefault()
+      const uri = pastedImage(e.metadata.mimeType, e.bytes)
+      if (!view()) pasteImage(async () => uri)
+      return
+    }
     if (!auth()) return
     e.preventDefault()
     if (auth()?.kind !== 'browser')
@@ -374,6 +431,16 @@ export function Terminal(props: {
       else if (key === 'backspace') secret((v) => v.slice(0, -1))
       else if (!e.ctrl && !e.meta && e.sequence && !/[\x00-\x1f]/.test(e.sequence))
         secret((v) => (v + e.sequence).slice(0, 8192))
+      return
+    }
+    if (!view() && (e.ctrl || e.meta) && key === 'v') {
+      e.preventDefault()
+      pasteImage()
+      return
+    }
+    if (!view() && key === 'backspace' && !input.plainText && s().images.length) {
+      e.preventDefault()
+      detach(s().images.at(-1)!.id)
       return
     }
     if (e.ctrl && key === 'c') {
@@ -731,8 +798,15 @@ export function Terminal(props: {
                               >
                                 {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
                               </span>
-                              <span style={{ fg: theme().fg }}>{taskName(task)}</span>
-                              {[task.detail, taskStatus(s(), task), taskTime(task)]
+                              <span style={{ fg: theme().link }}>
+                                {toolIcon(task)?.text ?? taskName(task)}
+                              </span>
+                              {[
+                                taskDetail(task, s().path),
+                                (task.status === 'failed' || waitingForApproval(s(), task)) &&
+                                  taskStatus(s(), task),
+                                taskTime(task),
+                              ]
                                 .filter(Boolean)
                                 .map((v) => ' · ' + v)
                                 .join('')}
@@ -766,10 +840,14 @@ export function Terminal(props: {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     onCleanup(() => clearInterval(timer))
     const status = createMemo(() => activity(s(), now()))
+    const phase = () => {
+      const { tool, label } = status()
+      return tool ? toolIcon(tool)!.text : label + '…'
+    }
     return (
       <box flexDirection="row" alignItems="center" gap={1} flexShrink={0} marginTop={1}>
         <Icon id="brand" animated />
-        <text fg={theme().green}>{status().label + '…'}</text>
+        <text fg={theme().green}>{phase()}</text>
         <text fg={theme().dim} wrapMode="none">
           {'(' + status().info + ')'}
         </text>
@@ -1205,6 +1283,16 @@ export function Terminal(props: {
                       <text fg={theme().dim} flexGrow={1} minWidth={0} wrapMode="none" truncate>
                         {item.text.replace(/\s+/g, ' ')}
                       </text>
+                      <Show when={!i() && !s().queuePaused}>
+                        <text fg={theme().dim}>
+                          {compact()
+                            ? t('Envío auto', 'Auto-send')
+                            : t(
+                                'Se enviará al terminar el turno',
+                                'Sends automatically after this turn',
+                              )}
+                        </text>
+                      </Show>
                       <Show when={!i() && s().queuePaused && !s().busy}>
                         <text fg={theme().link} onMouseDown={() => void send({ type: 'resumeQueue' })}>
                           {t('Reanudar', 'Resume') + ' · Ctrl ↵'}
@@ -1234,6 +1322,34 @@ export function Terminal(props: {
               border={['left']}
               borderColor={theme().green}
             >
+              <Show when={imageStatus()}>
+                <text fg={theme().dim} height={1} onMouseDown={() => setImageStatus('')}>
+                  {imageStatus()}
+                </text>
+              </Show>
+              <Show when={s().images.length}>
+                <scrollbox height={Math.min(3, s().images.length)} flexShrink={0} scrollX={false}>
+                  <For each={s().images}>
+                    {(image, i) => (
+                      <box flexDirection="row" height={1} gap={1}>
+                        <text fg={theme().link}>{imageLabel(i())}</text>
+                        <text fg={theme().dim}>
+                          {image.width +
+                            ' × ' +
+                            image.height +
+                            ' · ' +
+                            Math.ceil(image.bytes / 1024) +
+                            ' KB'}
+                        </text>
+                        <text fg={theme().minus} onMouseDown={() => detach(image.id)}>
+                          {' '}
+                          ×{' '}
+                        </text>
+                      </box>
+                    )}
+                  </For>
+                </scrollbox>
+              </Show>
               <box flexDirection="row" gap={1} height={2} flexShrink={0}>
                 <Show when={!s().busy}>
                   <Icon id="brand" animated />
@@ -1269,6 +1385,9 @@ export function Terminal(props: {
                   ]}
                   onSubmit={submit}
                 />
+                <text fg={theme().dim} onMouseDown={() => pasteImage()}>
+                  {compact() ? '+▧' : '+▧ Alt V'}
+                </text>
                 <box onMouseDown={() => (showStop() ? void send({ type: 'cancel' }) : submit())}>
                   <Show when={showStop()} fallback={<Icon id="ui-send" />}>
                     <text fg={theme().minus}> ■ </text>
@@ -1501,7 +1620,8 @@ export function Terminal(props: {
                   flexDirection="row"
                 >
                   <text fg={theme().fg} onMouseDown={() => open('sessions')}>
-                    <b>{t('Sesiones', 'Sessions') + ' ' + s().sessions.length}</b>
+                    <b>{t('Sesiones', 'Sessions') + ' '}</b>
+                    <span style={{ fg: theme().dim }}>{sessionCount(s(), s().lang)}</span>
                   </text>
                   <box flexGrow={1} />
                   <Expand id="sessions" />

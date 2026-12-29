@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 
@@ -167,6 +167,7 @@ async function testAgent() {
     await editor.fill('Revisa los pasos')
     await page.locator('#sendButton[data-action=submit]').click()
     await page.locator('#queue .queued').waitFor()
+    assert.match(await page.locator('#queue').innerText(), /Se enviará al terminar el turno/)
     assert.equal(await submit.getAttribute('data-action'), 'stop')
     await editor.fill('Borrador en curso')
     await page.locator('#queue .remove').click()
@@ -217,8 +218,29 @@ async function testAgent() {
     await page.locator('.response').last().locator('.patch[data-file]').waitFor()
     const headline = page.locator('.response').nth(3).locator('.event summary')
     assert.match(await headline.innerText(), /Actualizar el saludo · 2 acciones.*bean/s)
+    assert.equal(await page.locator('[data-action=showDiff]').count(), 0)
     await page.locator('[data-action=allow]').click()
+    await page.locator('[data-action=showDiff][data-file$="hello.txt"]').waitFor()
+    assert(await page.locator('#activity').isVisible())
+    await page.locator('.response').nth(3).locator('.event:not([open]) summary').click()
+    const editStep = page.locator('.response').nth(3).locator('.step-name[aria-label^="edit"]')
+    await editStep.locator('use[href="#edit-pen"]').waitFor()
+    assert.equal(await editStep.innerText(), '')
+    assert.equal(
+      await page.locator('.response').nth(3).locator('.step-details').last().innerText(),
+      'hello.txt',
+    )
+    const livePatch = await page.locator('.response').nth(3).locator('.patch[data-file]').elementHandle()
+    await page.locator('#log').evaluate((log) => {
+      log.scrollTop = log.scrollHeight
+    })
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'Changes-live.png') })
+    await headline.click()
+    agent.stdin.write('inspected\n')
+    console.log('PASS confirmed edits visible in Changes during the turn, with accessible tool icons')
     await page.waitForSelector('#activity[hidden]', { state: 'attached' })
+    assert(await livePatch.evaluate((patch) => patch.isConnected))
     const edited = page.locator('.response').nth(3)
     const file = edited.locator('.patch[data-file] .file')
     await file.click()
@@ -256,6 +278,77 @@ async function testAgent() {
     await page.locator('.response').nth(5).locator('.answer').waitFor()
     console.log('PASS task name, action count, model, folding and language changes')
     console.log('PASS follow-up below the previous diff, autoscroll and Changes link')
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
+    await editor.fill('Wait for cancellation')
+    await editor.press('Enter')
+    await page.waitForSelector('#questions:not([hidden]),[data-action=allow]')
+    await editor.fill('Process this next')
+    await editor.press('Enter')
+    await page.locator('#queue .auto-send').waitFor()
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'Queue.png') })
+    await page.locator('#sendButton[data-action=stop]').click()
+    await page.locator('#queue .resume').waitFor()
+    await editor.fill('Keep my draft')
+    await editor.press('Control+Enter')
+    await page.locator('#queue').waitFor({ state: 'hidden' })
+    await page.locator('#log .prompt', { hasText: 'Process this next' }).waitFor()
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
+    assert.equal(await editor.inputValue(), 'Keep my draft')
+    console.log('PASS stop button pauses follow-ups, Ctrl+Enter resumes without submitting the draft')
+    const fileData = readFileSync('assets/binarycoffee.png').toString('base64')
+    const paste = (count, drop = false) =>
+      editor.evaluate(
+        (input, { fileData, count, drop }) => {
+          const transfer = new DataTransfer()
+          for (let i = 0; i < count; i++)
+            transfer.items.add(
+              new File([Uint8Array.from(atob(fileData), (c) => c.charCodeAt(0))], 'shot-' + i + '.png', {
+                type: 'image/png',
+              }),
+            )
+          input.dispatchEvent(
+            drop
+              ? new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true })
+              : new ClipboardEvent('paste', {
+                  clipboardData: transfer,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+          )
+        },
+        { fileData, count, drop },
+      )
+    await paste(2)
+    const chips = page.locator('#attachments .image-chip')
+    await chips.nth(1).waitFor()
+    assert.match(await chips.nth(1).innerText(), /\[Image 2\]/)
+    assert.equal(await editor.inputValue(), 'Keep my draft')
+    await chips.nth(0).locator('.image-label').click()
+    await page.waitForFunction(() => document.querySelector('#zoomImage').naturalWidth === 128)
+    await page.keyboard.press('ArrowRight')
+    assert.match(await page.locator('#imageTitle').innerText(), /\[Image 2\]/)
+    await page.keyboard.press('Escape')
+    await chips.nth(0).locator('.remove-image').click()
+    await chips.nth(1).waitFor({ state: 'detached' })
+    assert.match(await chips.first().innerText(), /\[Image 1\]/)
+    await editor.fill('Compare the two images')
+    await paste(1, true)
+    await chips.nth(1).waitFor()
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('#attachments img')).every((img) => img.naturalWidth === 128),
+    )
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'Images.png') })
+    await editor.press('Enter')
+    await page.locator('#log .prompt .image-label').nth(1).waitFor()
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
+    assert.equal(await chips.count(), 0)
+    await page.locator('#log .prompt .image-label').first().click()
+    await page.waitForFunction(() => document.querySelector('#zoomImage').naturalWidth === 128)
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('#log .error').count(), 0)
+    console.log('PASS multiple pasted images, drop, preview, renumber, send and reopen from transcript')
   } finally {
     agent.stdin.end()
     await page.close()
@@ -320,6 +413,14 @@ try {
     await p.keyboard.press('Enter')
     await p.waitForSelector('#picker', { state: 'hidden' })
     assert.equal(await p.locator('.session').count(), 3)
+    await p.locator('.close[data-id="2"]').click()
+    await p.waitForSelector('#tab-2', { state: 'detached' })
+    assert.equal(await p.locator('#sessionCount').innerText(), '2 open · 1 closed')
+    assert.equal(await p.locator('.session[data-id="2"] .tab-closed').innerText(), 'Tab closed')
+    await snap('Pestanas')
+    await p.locator('.session[data-id="2"]').click()
+    await active(2)
+    assert.equal(await p.locator('#sessionCount').innerText(), '3 open')
     await p.locator('.close[data-id="2"]').click()
     await p.waitForSelector('#tab-2', { state: 'detached' })
     await remove(2).click()

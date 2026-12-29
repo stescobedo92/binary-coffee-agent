@@ -184,6 +184,41 @@ test('closing tabs never removes sessions, steals a permission, or creates dupli
   await app.close()
 })
 
+test('streaming reuses the known history and sends a full snapshot for a stale base', async () => {
+  const app = new Workspace(new DemoEngine(), { workspace: '.', branch: '' }, 'en', demoModel)
+  await app.start()
+  const server = await serve(app, ['README.md'], true)
+  const url = new URL(server.url)
+  const headers = { authorization: 'Bearer ' + url.hash.slice(1), 'x-bncf-session': '1' }
+  try {
+    await app.dispatch({ type: 'send', text: 'first' })
+    await app.dispatch({ type: 'reply', id: app.state.permissions[0]!.id, allow: true })
+    app.state.history[0]!.text = 'x'.repeat(150000)
+    await app.dispatch({ type: 'send', text: 'second' })
+    const full = await (await fetch(url.origin + '/state', { headers })).text()
+    const first = JSON.parse(full)
+    expect(first.state.history).toHaveLength(2)
+    await app.dispatch({ type: 'lang', value: 'es' })
+    const request = () =>
+      fetch(url.origin + '/state?v=' + first.revision, {
+        headers: { ...headers, 'x-bncf-base': String(first.revision) },
+      })
+    const next = await (await request()).text()
+    const update = JSON.parse(next)
+    expect(update.partial).toBe(true)
+    expect(update.state.history).toHaveLength(1)
+    expect(update.state.history[0].prompt).toBe('second')
+    expect(update.state.lang).toBe('es')
+    expect(next.length).toBeLessThan(full.length / 20)
+    const stale = await (await request()).json()
+    expect(stale.state.history).toHaveLength(2)
+    expect(stale.partial).toBeUndefined()
+  } finally {
+    server.stop()
+    await app.close()
+  }
+})
+
 test('local UI rejects missing authorization, foreign origins and malformed approval', async () => {
   const app = new Workspace(new DemoEngine(), { workspace: 'test', branch: '' }, 'es', demoModel)
   await app.start()

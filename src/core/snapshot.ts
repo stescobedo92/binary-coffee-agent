@@ -1,5 +1,6 @@
 import type { Agent, Change, Language, Mode, Model, Todo } from './engine'
 import type { QueuedMessage, Turn } from './session'
+import type { ImageRef } from './images'
 
 // This allowlist intentionally excludes credentials, live permission requests,
 // tool handles, and the current project's trust setting.
@@ -19,6 +20,8 @@ export interface SavedSession {
   changes?: Change[]
   draft: string
   queued?: QueuedMessage[]
+  images?: ImageRef[]
+  imageUpdates?: ReadonlyMap<string, string | null>
   interrupted: boolean
 }
 export interface Layout {
@@ -30,6 +33,7 @@ export interface Layout {
 }
 
 export interface WorkspaceStore {
+  image?(session: string, id: string): string | undefined
   load(): (Layout & { sessions: SavedSession[] }) | undefined
   save(layout: Layout, changed: SavedSession[], removed?: string): void
   close(): void

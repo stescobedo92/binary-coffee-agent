@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { Layout, SavedSession, WorkspaceStore } from '../core/snapshot'
 import { safeText, validID } from '../core/engine'
 import { queueLimit } from '../core/session'
+import { imageLimit } from '../core/images'
 import { appHome, projectKey } from './project'
 
 const id = z.string().regex(/^[1-9]\d{0,14}$/)
@@ -29,8 +30,20 @@ const task = z.object({
   offset: z.number().int().nonnegative().optional(),
 })
 const file = z.object({ file: label, patch: label, additions: z.number(), deletions: z.number() })
+const images = z
+  .array(
+    z.object({
+      id: z.uuid(),
+      width: z.int().positive(),
+      height: z.int().positive(),
+      bytes: z.int().positive(),
+    }),
+  )
+  .max(imageLimit)
+  .optional()
 const turn = z.object({
   prompt: label,
+  images,
   effort: label.optional(),
   mode: savedMode.optional(),
   agent: label,
@@ -60,11 +73,13 @@ const conversation = z.object({
     .optional(),
   changes: z.array(file).optional(),
   draft: label,
+  images,
   queued: z
     .array(
       z.object({
         id: z.uuid(),
-        text: z.string().max(64000).transform(safeText),
+        text: z.string().max(64100).transform(safeText),
+        images,
         skill: label.optional(),
       }),
     )
@@ -131,6 +146,10 @@ export class ProjectStore implements WorkspaceStore {
         scope TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(scope,id)
       );
+      CREATE TABLE IF NOT EXISTS images (
+        scope TEXT NOT NULL, session INTEGER NOT NULL, id TEXT NOT NULL, uri TEXT NOT NULL,
+        PRIMARY KEY(scope,session,id)
+      );
     `)
   }
   load() {
@@ -164,9 +183,18 @@ export class ProjectStore implements WorkspaceStore {
       return { ...saved, sessions }
     })()
   }
+  image(session: string, id: string) {
+    return this.db
+      .query<{ uri: string }, [string, number, string]>(
+        'SELECT uri FROM images WHERE scope=? AND session=? AND id=?',
+      )
+      .get(this.scope, Number(session), id)?.uri
+  }
   save(state: Layout, changed: SavedSession[], removed?: string) {
     const db = this.db
-    const data = changed.map((item) => [Number(item.id), JSON.stringify(item)] as const)
+    const data = changed.map(
+      ({ imageUpdates, ...item }) => [Number(item.id), JSON.stringify(item), imageUpdates] as const,
+    )
     const header = JSON.stringify(state)
     db.transaction(() => {
       // A second CLI cannot silently replace the newer layout of another process.
@@ -183,9 +211,24 @@ export class ProjectStore implements WorkspaceStore {
       const put = db.query(
         'INSERT INTO conversations(scope,id,data) VALUES (?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data',
       )
-      for (const [key, json] of data) put.run(this.scope, key, json)
-      if (removed !== undefined)
+      for (const [key, json, updates] of data) {
+        put.run(this.scope, key, json)
+        for (const [id, uri] of updates ?? []) {
+          if (uri === null)
+            db.query('DELETE FROM images WHERE scope=? AND session=? AND id=?').run(this.scope, key, id)
+          else
+            db.query('INSERT INTO images (scope,session,id,uri) VALUES (?,?,?,?)').run(
+              this.scope,
+              key,
+              id,
+              uri,
+            )
+        }
+      }
+      if (removed !== undefined) {
         db.query('DELETE FROM conversations WHERE scope=? AND id=?').run(this.scope, Number(removed))
+        db.query('DELETE FROM images WHERE scope=? AND session=?').run(this.scope, Number(removed))
+      }
     })()
     this.revision++
   }

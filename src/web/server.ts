@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import { brand, iconSource } from '../ui/icons'
 import type { Client } from '../core/application'
-import type { TabAction } from '../core/workspace'
+import type { TabAction, ViewState } from '../core/workspace'
+import { imageInput, imageLimit, maxImageInput } from '../core/images'
 
 export function validAction(value: unknown): value is TabAction {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
@@ -13,6 +14,9 @@ export function validAction(value: unknown): value is TabAction {
     case 'cancelAuth':
     case 'resumeQueue':
       return true
+    case 'attach':
+      return imageInput(a.uri)
+    case 'detach':
     case 'unqueue':
       return typeof a.id === 'string' && a.id.length === 36
     case 'auth':
@@ -28,6 +32,10 @@ export function validAction(value: unknown): value is TabAction {
       return (
         typeof a.text === 'string' &&
         a.text.length <= 64000 &&
+        (a.imageIDs === undefined ||
+          (Array.isArray(a.imageIDs) &&
+            a.imageIDs.length <= imageLimit &&
+            a.imageIDs.every((id) => typeof id === 'string' && id.length === 36))) &&
         (a.skill === undefined || typeof a.skill === 'string')
       )
     case 'reply':
@@ -69,7 +77,7 @@ export function validAction(value: unknown): value is TabAction {
 
 const headers = {
   'Content-Security-Policy':
-    "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+    "default-src 'none'; img-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
@@ -88,12 +96,46 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   const token = crypto.randomUUID()
   let revision = 0
   const off = app.subscribe(() => revision++)
-  const json = () => Response.json({ revision, state: app.state, files, motion }, { headers })
+  // Completed turns, catalogs and file lists can dwarf a streamed token.
+  // Reuse them only when the requesting client has the exact same base.
+  type Base = Pick<ViewState, 'models' | 'skills' | 'agents' | 'changes' | 'connections'>
+  let base: (Base & { revision: number; turn: ViewState['history'][number] }) | undefined
+  const json = (previous?: string | null) => {
+    const { history, models, skills, agents, changes, connections, ...live } = app.state
+    const turn = history.at(-1)
+    const partial =
+      base &&
+      turn &&
+      previous === String(base.revision) &&
+      turn === base.turn &&
+      base.models === models &&
+      base.skills === skills &&
+      base.agents === agents &&
+      base.changes === changes &&
+      base.connections === connections
+    base = turn ? { revision, turn, models, skills, agents, changes, connections } : undefined
+    // Changes are immutable between replacements of the session's changes array.
+    // Do not retransmit large patches on every token.
+    if (partial)
+      return Response.json(
+        { revision, partial: true, state: { ...live, history: [{ ...turn, changes: undefined }] } },
+        { headers },
+      )
+    return Response.json(
+      {
+        revision,
+        state: { ...live, history, models, skills, agents, changes, connections },
+        files,
+        motion,
+      },
+      { headers },
+    )
+  }
   const forbidden = () => new Response(null, { status: 403, headers })
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
-    maxRequestBodySize: 300000,
+    maxRequestBodySize: (maxImageInput * 4) / 3 + 1024,
     async fetch(req, server) {
       const url = new URL(req.url)
       const origin = req.headers.get('origin')
@@ -121,10 +163,18 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         }
       }
       if (req.headers.get('authorization') !== 'Bearer ' + token) return forbidden()
+      if (req.method === 'GET' && /^\/image\/[a-f0-9-]{36}$/.test(path)) {
+        if (req.headers.get('x-bncf-session') !== app.state.active) return forbidden()
+        const uri = app.image(path.slice(7))
+        if (!imageInput(uri)) return new Response(null, { status: 404, headers })
+        return new Response(Buffer.from(uri.slice(uri.indexOf(',') + 1), 'base64'), {
+          headers: { ...headers, 'Content-Type': uri.slice(5, uri.indexOf(';')) },
+        })
+      }
       if (path === '/state' && req.method === 'GET') {
         if (url.searchParams.get('v') === String(revision))
           return new Response(null, { status: 204, headers })
-        return json()
+        return json(req.headers.get('x-bncf-base'))
       }
       if (
         path === '/action' &&

@@ -17,7 +17,7 @@ import {
 import { identity, providerName } from '../core/identity'
 import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
-import { readTodos, failureKind, questionForm, shellFailure } from './agent-tools'
+import { readTodos, failureKind, questionForm, shellFailure, toolChanges } from './agent-tools'
 import { autoEligible } from './auto'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
@@ -44,7 +44,10 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 
 const instructions: Record<Mode, string> = {
   agent:
-    'Use available workspace tools and relevant MCP tools to carry out the requested task. Run independent read-only checks in parallel. Use bounded, non-interactive probes and avoid repeating a timed-out command unchanged. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
+    'Use available workspace tools and relevant MCP tools to carry out the requested task. ' +
+    'Once the user has given enough information, act directly. Do not repeat or paraphrase a plan, preamble, or promise to act between tool calls, including after a user decision. The UI already shows tool activity. Send a brief progress update only for a new result, blocker, or decision. ' +
+    'Prefer native read, glob, grep, edit, patch and write tools for file work. Read only relevant ranges. Run independent read-only checks in parallel. Combine related shell checks in a single non-interactive command with bounded output. Avoid repeated scans and retrying unchanged timeouts. ' +
+    'For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
 }
 
@@ -137,7 +140,7 @@ export class OpenCodeEngine implements Engine {
   private running = false
   private preparing = false
   private stopRequested = false
-  private usedTools = false
+  private needsDiff = false
   private get location() {
     return { directory: this.options.directory }
   }
@@ -261,6 +264,7 @@ export class OpenCodeEngine implements Engine {
             label: labels.get(m.providerID)!,
             context: m.limit.context,
             icon: identity(m.id, m.providerID, m.family),
+            vision: m.capabilities.input.some((type) => type === 'image' || type.startsWith('image/')),
             defaultEffort: m.variants.find(
               (v) => v.id === m.experimental?.defaultVariant && v.id === safeText(v.id),
             )?.id,
@@ -302,7 +306,7 @@ export class OpenCodeEngine implements Engine {
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
     this.running = true
-    this.usedTools = false
+    this.needsDiff = false
     this.preparing = true
     this.stopRequested = false
     try {
@@ -319,7 +323,9 @@ export class OpenCodeEngine implements Engine {
         this.emit({ type: 'reference', id: session.id })
       } else {
         const sessionID = this.session
-        await this.sdk.sessions.update({ sessionID, permissions: permissions(p.mode) })
+        // Reapply policy on restore and when changing the execution mode.
+        if (this.current?.mode !== p.mode)
+          await this.sdk.sessions.update({ sessionID, permissions: permissions(p.mode) })
         if (this.current?.agent.id !== p.agent.id || this.current?.mode !== p.mode)
           await this.sdk.sessions.switchAgent({ sessionID, agent })
         if (
@@ -348,7 +354,7 @@ export class OpenCodeEngine implements Engine {
           value: instructions[p.mode],
         })
       this.tools.clear()
-      this.current = p
+      this.current = { ...p, images: undefined }
       this.preparing = false
       if (this.stopRequested) {
         this.running = false
@@ -358,6 +364,11 @@ export class OpenCodeEngine implements Engine {
       await this.sdk.sessions.prompt({
         sessionID: this.session,
         text: p.text,
+        files: p.images?.map((uri, i) => ({
+          uri,
+          name: 'Image ' + (i + 1) + (uri.startsWith('data:image/png;') ? '.png' : '.jpg'),
+          source: { type: 'inline' as const },
+        })),
         skills: p.skill ? [{ id: p.skill.id }] : undefined,
       })
     } catch (error) {
@@ -415,19 +426,7 @@ export class OpenCodeEngine implements Engine {
     if (e.type === 'permission.asked') {
       const { id, sessionID, action, resources, message: note, metadata } = e.data
       this.pending.set(id, sessionID)
-      const files = Array.isArray(metadata?.files)
-        ? metadata.files.flatMap((f) => {
-            if (typeof f?.file !== 'string' || typeof f.patch !== 'string') return []
-            return [
-              {
-                file: safeText(f.file),
-                patch: safeText(f.patch),
-                additions: Number(f.additions) || 0,
-                deletions: Number(f.deletions) || 0,
-              },
-            ]
-          })
-        : []
+      const files = toolChanges(metadata?.files)
       if (files.length && e.data.source && sessionID === this.session)
         this.proposals.set(e.data.source.id, files)
       const pendingTask =
@@ -471,9 +470,15 @@ export class OpenCodeEngine implements Engine {
         this.emit({ type: 'delta', text: safeText(e.data.delta) })
         break
       case 'session.tool.input.started': {
-        this.usedTools = true
         const name = safeText(e.data.name)
         const tool = { name, server: mcpOwner(name, this.servers) }
+        // Only skip snapshots for known read-only operations. Shell commands,
+        // child agents, MCP and unknown tools may change the working tree.
+        if (
+          tool.server ||
+          !['read', 'glob', 'grep', 'list', 'question', 'todowrite', 'todoread'].includes(name)
+        )
+          this.needsDiff = true
         this.tools.set(e.data.id, tool)
         this.emit({
           type: 'task',
@@ -503,7 +508,14 @@ export class OpenCodeEngine implements Engine {
             const items = readTodos(e.data.metadata?.todos) ?? tool.todos
             if (items) this.emit({ type: 'todos', items, taskID: e.data.id })
           }
-          for (const f of this.proposals.get(e.data.id) ?? []) this.applied.set(f.file, f)
+          // edit/patch provide confirmed files, while write may only supply
+          // its patch on permission. Never publish a rejected proposal.
+          const result = tool && !tool.server ? toolChanges(e.data.metadata?.files) : []
+          const files = result.length ? result : this.proposals.get(e.data.id)
+          if (files?.length) {
+            for (const file of files) this.applied.set(file.file, file)
+            this.emit({ type: 'changes', files: [...this.applied.values()] })
+          }
         }
         this.proposals.delete(e.data.id)
         this.emit({
@@ -551,7 +563,7 @@ export class OpenCodeEngine implements Engine {
     // Snapshotless projects can still display edits confirmed by the tool.
     let changes = [...this.applied.values()]
     try {
-      const files = this.usedTools ? await this.sdk.sessions.diff({ sessionID }) : []
+      const files = this.needsDiff ? await this.sdk.sessions.diff({ sessionID }) : []
       if (files.length)
         changes = files.map((f) => ({
           file: safeText(f.file),
