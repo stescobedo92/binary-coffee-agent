@@ -73,6 +73,7 @@ export type Permission = {
   autoEligible?: boolean
 }
 export type Task = {
+  localCheck?: true
   id: string
   name: string
   status: 'running' | 'done' | 'failed'
@@ -99,7 +100,10 @@ export type Question = {
   }[]
 }
 export type Answer = { choices: number[]; text?: string }
+export type Verification = 'off' | 'tests' | 'review' | 'both' | 'fix'
 export type Prompt = {
+  verification?: Verification
+  inspect?: Change[]
   text: string
   images?: string[]
   auto?: boolean

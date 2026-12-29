@@ -1,0 +1,42 @@
+import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { planTests, runTests } from '../src/storage/test-runner'
+
+test('related tests run the matching file and report both exit statuses', async () => {
+  const tmp = join(import.meta.dir, '..', 'node_modules', '.temp')
+  mkdirSync(tmp, { recursive: true })
+  const root = mkdtempSync(join(tmp, 'coffee-verify-'))
+  const put = (name: string, text: string) => writeFileSync(join(root, name), text)
+  try {
+    mkdirSync(join(root, 'test'))
+    put('price.mjs', 'export const price=35')
+    put(
+      'test/price.test.mjs',
+      `import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import { price } from '../price.mjs'
+test('price',()=>assert.equal(price,35))`,
+    )
+    put('test/other.test.mjs', 'throw Error("unrelated")')
+    expect(await planTests(root, ['../price.mjs', '.env'])).toBeUndefined()
+    expect(await planTests(root, ['beans.mjs'])).toBeUndefined()
+    const plan = await planTests(root, ['price.mjs', join(root, 'price.mjs')])
+    expect(plan?.argv.slice(-1)).toEqual(['./test/price.test.mjs'])
+    expect(plan?.files).toHaveLength(1)
+    const signal = new AbortController().signal
+    expect((await runTests(root, plan!, signal)).exitCode).toBe(0)
+    put('price.mjs', 'export const price=40')
+    expect((await runTests(root, plan!, signal)).exitCode).not.toBe(0)
+    await expect(runTests(root, plan!, AbortSignal.abort())).rejects.toThrow()
+    put('package.json', JSON.stringify({ scripts: { test: 'bun test' } }))
+    expect((await planTests(root, ['beans.mjs']))?.argv.slice(1)).toEqual([
+      '--no-env-file',
+      'run',
+      'test',
+    ])
+    expect(await planTests(root, ['../outside.js'])).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

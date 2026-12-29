@@ -72,6 +72,14 @@ export function validAction(value: unknown): value is TabAction {
       return a.confirmed === true
     case 'team':
       return typeof a.goal === 'string' && !!a.goal.trim() && a.goal.length <= 4000
+    case 'verification':
+    case 'verify':
+      return (
+        (a.type === 'verification' && (a.value === 'off' || a.value === 'fix')) ||
+        a.value === 'both' ||
+        a.value === 'tests' ||
+        a.value === 'review'
+      )
     case 'select':
     case 'close':
       return typeof a.id === 'string'

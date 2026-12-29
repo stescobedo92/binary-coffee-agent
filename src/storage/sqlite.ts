@@ -18,6 +18,7 @@ const model = z
   .object({ id: label, provider: label, label, context: z.number().nonnegative(), icon: label })
   .refine((m) => validID(m.id) && validID(m.provider))
 const task = z.object({
+  localCheck: z.literal(true).optional(),
   id: label,
   name: label,
   status: z.enum(['running', 'done', 'failed']),

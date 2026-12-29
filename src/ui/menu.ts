@@ -127,6 +127,7 @@ const toolIcons = new Map<string, [string, string]>([
   ['bash', ['terminal', '>_']],
   ['execute', ['terminal', '>_']],
   ['todowrite', ['check-list', '☑']],
+  ['tests', ['check-list', '☑']],
   ['todoread', ['check-list', '☑']],
   ['question', ['ask-tool', '?']],
   ['skill', ['skill-tool', '◇']],
@@ -288,6 +289,7 @@ const menus = [
   'checkpoints',
   'worktree',
   'team',
+  'verify',
   'settings',
   'models',
   'effort',
@@ -385,6 +387,7 @@ export function menu(
     checkpoints: t('Puntos de restauración', 'Checkpoints'),
     worktree: t('Sesiones aisladas con Git', 'Git worktree sessions'),
     team: t('Equipo de agentes', 'Agent team'),
+    verify: t('Pruebas y revisión', 'Tests and review'),
     settings: t('Herramientas del proyecto', 'Project tools'),
     restore: t('¿Deshacer esta edición?', 'Undo this edit?'),
     models: t('Modelos', 'Models'),
@@ -415,6 +418,7 @@ export function menu(
         checkpoints: titles.checkpoints,
         worktree: titles.worktree,
         team: titles.team,
+        verify: titles.verify,
         settings: titles.settings,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
@@ -435,8 +439,66 @@ export function menu(
       break
     case 'settings': {
       hint = s.path ?? s.workspace
-      for (const name of ['timings', 'checkpoints', 'worktree', 'team'] as const)
+      for (const name of ['timings', 'checkpoints', 'worktree', 'team', 'verify'] as const)
         choices.push({ name: titles[name], note: '/' + name, command: name })
+      break
+    }
+    case 'verify': {
+      if (!s.canVerify || s.mode === 'ask' || s.busy) {
+        hint = s.busy
+          ? t('Espera a que termine el turno.', 'Wait for the current turn to finish.')
+          : t('Usa Agente o Auto en una carpeta de confianza.', 'Use Agent or Auto in a trusted folder.')
+        break
+      }
+      hint = t(
+        'Solo en esta sesión. Auto pide permiso antes de ejecutar comandos. La revisión usa el modelo actual.',
+        'This session only. Auto asks before running commands. Review uses your current model.',
+      )
+      const options = {
+        off: t('Desactivado', 'Off'),
+        tests: t('Pruebas relacionadas', 'Related tests'),
+        fix: t('Pruebas con una corrección automática', 'Tests with one automatic fix'),
+        review: t('Revisión de código', 'Code review'),
+        both: t('Pruebas y revisión', 'Tests and review'),
+      }
+      for (const value of ['off', 'tests', 'fix', 'review', 'both'] as const)
+        choices.push({
+          name: options[value],
+          note:
+            value === 'off'
+              ? t('Solo manual', 'Manual only')
+              : value === 'fix'
+                ? t(
+                    'Un intento del agente si falla la prueba. Conserva los permisos.',
+                    'One agent retry on failure. Permissions still apply.',
+                  )
+                : t('Al terminar un turno con cambios', 'After each turn with edits'),
+          active: (s.verification ?? 'off') === value,
+          action: { type: 'verification', value },
+        })
+      if (s.changes.length) {
+        for (const value of ['tests', 'review', 'both'] as const)
+          choices.push({
+            name: t('Ahora', 'Run now') + ' · ' + options[value],
+            note: t('Archivos de Cambios', 'Files in Changes') + ' · ' + s.changes.length,
+            action: { type: 'verify', value },
+          })
+        const failed = s.history
+          .at(-1)
+          ?.tasks.find((task) => task.localCheck && task.status === 'failed' && task.exitCode)
+        if (failed)
+          choices.push({
+            name: t('Pedir una corrección', 'Ask for a fix'),
+            note: failed.detail,
+            insert:
+              t(
+                'Investiga el fallo y corrige la causa sin debilitar las pruebas. Comando fallido',
+                'Find and fix the cause without weakening the tests. Failed command',
+              ) +
+              ' · ' +
+              failed.detail,
+          })
+      }
       break
     }
     case 'team': {
@@ -881,7 +943,7 @@ export function filter(choices: Choice[], query: string) {
 }
 
 export function initialChoice(s: State, view: Menu, choices: Choice[]) {
-  if (view === 'effort' || view === 'permissions' || view === 'mode')
+  if (view === 'effort' || view === 'permissions' || view === 'mode' || view === 'verify')
     return Math.max(
       0,
       choices.findIndex((item) => item.active),

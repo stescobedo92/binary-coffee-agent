@@ -19,6 +19,7 @@ import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
 import { readTodos, failureKind, questionForm, shellFailure, toolChanges } from './agent-tools'
 import { autoEligible } from './auto'
+import { VerificationRun } from './verification'
 import { capture, confirmed, restoreFile } from '../storage/checkpoints'
 import type { Checkpoint } from '../core/engine'
 
@@ -149,6 +150,8 @@ export class OpenCodeEngine implements Engine {
   private preparing = false
   private stopRequested = false
   private needsDiff = false
+  private checking?: VerificationRun
+  private finishing = false
   private get location() {
     return { directory: this.options.directory }
   }
@@ -335,6 +338,13 @@ export class OpenCodeEngine implements Engine {
     this.stopRequested = false
     try {
       await this.validate?.()
+      if (p.inspect) {
+        this.preparing = false
+        await this.verify(p, p.inspect)
+        this.running = false
+        this.emit({ type: 'finished', interrupted: this.stopRequested })
+        return
+      }
       const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
       const agent = p.agent.id
       if (!this.session) {
@@ -423,7 +433,7 @@ export class OpenCodeEngine implements Engine {
           this.children.add(e.data.sessionID)
         return
     }
-    if (!this.session || !this.running) return
+    if (!this.session || !this.running || this.checking || this.finishing) return
     if (e.type === 'form.created') {
       const { form } = e.data
       if (form.sessionID !== this.session && !this.children.has(form.sessionID)) return
@@ -598,7 +608,39 @@ export class OpenCodeEngine implements Engine {
     this.emit({ type: 'finished', error: message(error) })
   }
 
+  private async verify(p: Prompt, changes: Change[]) {
+    if (
+      !changes.length ||
+      !p.verification ||
+      p.verification === 'off' ||
+      p.mode === 'ask' ||
+      !this.options.trustProject ||
+      this.stopRequested ||
+      this.abort.signal.aborted
+    )
+      return
+    const task = (this.checking = new VerificationRun(this.options.directory, this.emit, () =>
+      this.fork(this.options.directory, this.validate),
+    ))
+    try {
+      await task.run(p, changes)
+    } catch {
+      if (!this.stopRequested)
+        this.emit({
+          type: 'delta',
+          text:
+            '\n\n' +
+            (p.language === 'es'
+              ? 'No se pudo completar la verificación.'
+              : 'Verification could not finish.'),
+        })
+    } finally {
+      this.checking = undefined
+    }
+  }
+
   private async finish(sessionID: string, interrupted: boolean) {
+    this.finishing = true
     // Snapshotless projects can still display edits confirmed by the tool.
     let changes = [...this.applied.values()]
     try {
@@ -619,8 +661,10 @@ export class OpenCodeEngine implements Engine {
       this.emit({ type: 'changes', files: changes })
       this.pending.clear()
       this.proposals.clear()
+      if (!interrupted && this.current) await this.verify(this.current, changes)
+      this.finishing = false
       this.running = false
-      this.emit({ type: 'finished', interrupted })
+      this.emit({ type: 'finished', interrupted: interrupted || this.stopRequested })
     }
   }
 
@@ -646,6 +690,7 @@ export class OpenCodeEngine implements Engine {
     await this.accounts?.cancel()
   }
   async reply(requestID: string, allow: boolean) {
+    if (this.checking?.reply(requestID, allow)) return
     const sessionID = this.pending.get(requestID)
     if (!sessionID) throw Error('Expired permission')
     await this.sdk.permission.reply({ sessionID, requestID, decision: allow ? 'once' : 'reject' })
@@ -668,8 +713,9 @@ export class OpenCodeEngine implements Engine {
     }
   }
   async cancel() {
-    if (this.preparing) {
+    if (this.preparing || this.finishing || this.checking) {
       this.stopRequested = true
+      this.checking?.cancel()
       return
     }
     if (this.session && this.running) await this.sdk.sessions.interrupt({ sessionID: this.session })

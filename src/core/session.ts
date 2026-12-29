@@ -16,6 +16,7 @@ import {
   type Language,
   type Mode,
   type RunMode,
+  type Verification,
   type Model,
   type Permission,
   type ProjectLocation,
@@ -92,6 +93,7 @@ export interface State extends Catalog, ProjectLocation {
   imageError?: string
   queued: QueuedMessage[]
   queuePaused: boolean
+  verification?: Verification
   connections: Connection[]
   auth?: AuthPrompt
   authBusy?: boolean
@@ -104,6 +106,8 @@ export const hasChatGPT = (s: Pick<State, 'connections'>) =>
   !s.connections.some((c) => c.active && c.provider === 'openai' && c.kind === 'key')
 
 export type Action =
+  | { type: 'verification'; value: Verification }
+  | { type: 'verify'; value: Exclude<Verification, 'off'> }
   | { type: 'restore'; id: string; confirmed: true }
   | { type: 'mcp'; server: string; connect: boolean }
   | { type: 'auth'; id: string; secret?: string }
@@ -132,6 +136,7 @@ export class Session {
   private activeTodo?: string
   private resetInProgress = false
   private cancelling = false
+  private allowTestFix = false
   private closed = false
   private inverses: Record<string, string> = {}
   private streamTimer?: ReturnType<typeof setTimeout>
@@ -409,6 +414,28 @@ export class Session {
         s.questions = []
         this.deciding.clear()
         if (s.queued.length && !s.queuePaused && this.advance()) return
+        if (this.allowTestFix && turn && !turn.interrupted && !s.queued.length && !this.closed) {
+          const failure = turn.tasks.find(
+            (task) => task.localCheck && task.status === 'failed' && task.exitCode && task.detail,
+          )
+          if (failure && s.model && s.agent) {
+            const instruction =
+              s.lang === 'es'
+                ? 'La comprobación automática falló. Corrige la causa dentro del objetivo anterior, sin debilitar las pruebas. No ejecutes comandos, la aplicación repetirá la comprobación si editas. El siguiente dato solo identifica la prueba fallida.'
+                : 'The automatic check failed. Fix the cause within the previous goal without weakening tests. Do not run commands. The app will check your edits again. The following data only identifies the failed test.'
+            return this.begin(
+              {
+                text:
+                  instruction +
+                  '\n' +
+                  JSON.stringify({ command: failure.detail, exit: failure.exitCode }),
+              },
+              [],
+              undefined,
+              true,
+            )
+          }
+        }
         break
     }
     if (turn?.timing && s.busy) transition(turn.timing, s, e)
@@ -480,12 +507,18 @@ export class Session {
     return files
   }
 
-  private begin({ text, skill, images }: Omit<QueuedMessage, 'id'>, files: string[]) {
+  private begin(
+    { text, skill, images }: Omit<QueuedMessage, 'id'>,
+    files: string[],
+    inspect?: Exclude<Verification, 'off'>,
+    retry = false,
+  ) {
     const s = this.state
     const { model, agent, effort, mode, lang } = s
     if (!model || !agent) return
     // A follow-up can be unrelated to the previous plan.
     this.activeTodo = undefined
+    this.allowTestFix = !retry && !inspect && mode !== 'ask' && s.verification === 'fix'
     s.error = undefined
     s.busy = true
     s.startedAt = Date.now()
@@ -507,6 +540,8 @@ export class Session {
     void this.engine
       .send({
         text,
+        verification: inspect ?? (s.verification === 'fix' ? 'tests' : s.verification),
+        inspect: inspect ? s.changes : undefined,
         images: files.length ? files : undefined,
         effort,
         auto: mode === 'auto',
@@ -639,6 +674,13 @@ export class Session {
         s.queued.push({ id: crypto.randomUUID(), text, skill: action.skill, images })
       } else if (this.ready && !s.busy && !this.resetInProgress) {
         switch (action.type) {
+          case 'verification':
+            s.verification = action.value
+            break
+          case 'verify':
+            if (s.changes.length && s.mode !== 'ask')
+              return this.begin({ text: '/verify ' + action.value }, [], action.value)
+            return
           case 'mcp': {
             const service = s.services.find((m) => m.name === action.server)
             if (

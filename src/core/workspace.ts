@@ -39,6 +39,7 @@ export interface SessionInfo {
   status: 'idle' | 'busy' | 'permission' | 'error' | 'unread'
 }
 export interface Tabs {
+  canVerify?: boolean
   canIsolate?: boolean
   creatingTree?: boolean
   active: string
@@ -143,6 +144,7 @@ export class Workspace {
       ...this.current.state,
       ...(this.entries.get(this.active)?.location ?? this.location),
       canIsolate: this.trees?.trusted() && !!this.location.branch,
+      canVerify: this.trees?.trusted(),
       creatingTree: this.creatingTree,
       error: this.saveError ?? this.current.state.error,
       active: this.active,
@@ -543,6 +545,7 @@ export class Workspace {
   async dispatch(action: TabAction, source = this.active) {
     // Reject stale actions sent while a client is switching tabs.
     if (source !== this.active || this.closed) return
+    if ((action.type === 'verification' || action.type === 'verify') && !this.trees?.trusted()) return
     if (action.type === 'restore' && Array.from(this.entries.values()).some((e) => e.session.locked))
       return
     switch (action.type) {
