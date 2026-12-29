@@ -95,12 +95,37 @@ Use `/permissions` to inspect your settings. Starting with `--dangerously-skip-p
 - Click or Ctrl+click an HTTP or HTTPS link to open it in the browser. Native text links depend on your terminal's hyperlink support.
 - Use the controls on a code block to copy its contents or inspect its Markdown. Expand a folded activity to review tool calls and timings.
 - While work is in progress, **Enter** queues a follow-up. The agent processes queued messages in order after the current turn. The stop button cancels the current run. Press **Ctrl+Enter** to resume a paused queue when idle.
+- To change the current task, type a correction and press **Alt+S** or click **Steer now**. You can also promote a queued text message with the same button. OpenCode delivers the instruction at the next step boundary. A command already in progress may still finish. The transcript marks delivery separately from the agent's response. Messages with images or skills stay in the queue.
 
 ### Sessions and tabs
 
-Open `/sessions` to search by title, summary, model or pull request. Sessions are grouped by status so you can find work that needs attention. Tabs share the project's files. Avoid asking two agents to edit the same file at once.
+Open `/sessions` to search by title, summary, model or pull request. Sessions are grouped by status so you can find work that needs attention. Ordinary tabs share the project's files. Use `/worktree` to isolate changes.
 
 **Ctrl+W** closes a tab and keeps its session available. Clicking **×** on a tab or in Sessions opens a deletion confirmation. Confirming removes the conversation and draft. Files on disk stay in place. Stop a running task before deleting its session.
+
+## Working on changes in parallel
+
+Open the gear beside the language switch or type `/settings` to access the project tools. Worktrees, teams and verification require a trusted folder.
+
+| Command | What you can do |
+| --- | --- |
+| `/worktree` | Start a tab in a sibling Git worktree on a new `bncf/…` branch based on the original checkout's HEAD. The tab shows its own path and branch. Uncommitted changes, ignored files and installed dependencies stay in the original checkout. |
+| `/checkpoints` | Select an edit and confirm to restore the previous file or remove a file the agent created. Restore the newest edit first. Binary Coffee checks the file contents before restoring and stops if they changed. |
+| `/team <goal>` | Run implementation and test-writing agents in separate worktrees. After both finish successfully, a third session reviews their summaries and patches in Chat mode. Open `/team` to switch between their tabs. |
+| `/verify` | Run tests or request a review of files in **Changes**. You can also enable checks after turns that edit files. |
+| `/timings` | Inspect time to first activity and time spent in the engine, tools and approvals. Engine time includes the provider and network. Parallel tool calls share elapsed time. |
+
+For example, enter `/team Add an isHttps helper in src/core/links.mjs and cover invalid URLs and HTTP in test/links.test.mjs`. Each worker starts from the same committed code, so the test writer cannot see the other worker's pending edits. Review both diffs, combine the changes in Git, then test the combined code. Binary Coffee leaves merging and publishing to you. Deleting a session keeps its worktree and branch. Use `git worktree list` to find them.
+
+Checkpoints cover verified built-in file edits with a reproducible preview for local UTF-8 text up to 1 MiB. Shell changes, binary files and unsupported paths can appear in **Changes** without a checkpoint. Inverse patches are stored with local session data. Keep a Git commit for work you want to retain after deleting the session.
+
+### Running checks after edits
+
+In Agent or Auto mode, choose **Related tests**, **Code review**, **Tests and review**, or **Tests with one automatic fix** in `/verify`. The setting applies to this session and resets on restart. The **Run now** actions check the current Changes list without changing your preference.
+
+Binary Coffee looks for matching test filenames beside the source or in common test folders. It uses Node for `node:test`, Bun for other supported JavaScript and TypeScript tests, and Python's `unittest` for Python tests. It can fall back to the package's test script. Auto asks before running each command. The transcript shows the exit code and available test counts. The automatic fix option gives the agent one attempt after a nonzero exit and checks any edits again. A queued follow-up takes priority. A declined command never starts a repair.
+
+Reviews use a separate Chat session and the selected model. The reviewer receives the goal, bounded patch excerpts and available check results. Team members and reviewers consume model usage. Tests run project code on your machine.
 
 ## Git and GitHub
 
@@ -159,6 +184,7 @@ Keep these directories private. History can include project text and tool result
 | Ctrl+B | Toggle the sidebar |
 | Ctrl+L | Switch between English and Spanish |
 | Shift+Enter | Start a new line |
+| Alt+S | Send a text correction to the running agent at the next step |
 | Esc | Reject a request, dismiss a dialog or stop the running task |
 | Ctrl+C | Exit when idle |
 
