@@ -38,6 +38,14 @@
           <circle cx="18" cy="5" r="2.6" />
           <path d="M6 3v12m12-7c0 7-12 3-12 8" />
         </symbol>
+        <symbol id="repository" viewBox="0 0 24 24">
+          <path
+            d="M5 20V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h2m7 0h3v-4M9 7h5m-2 10v5l2-1.5 2 1.5v-5"
+          />
+        </symbol>
+        <symbol id="folder" viewBox="0 0 24 24">
+          <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+        </symbol>
         <symbol id="panel" viewBox="0 0 24 24">
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <path d="M15 4v16" />
@@ -71,10 +79,13 @@
             ><span class="short">bncf</span>
           </h1>
           <div class="sep wide"></div>
-          <span class="wide" id="workspace"></span
-          ><span class="flex wide"
-            ><svg><use href="#branch" /></svg><span id="branchName"></span
-          ></span>
+          <button id="project" data-action="repos" aria-haspopup="dialog">
+            <svg><use href="#repository" /></svg><span id="workspace"></span>
+            <span class="flex branch"
+              ><svg><use href="#branch" /></svg><span id="branchName"></span
+            ></span>
+            <span id="repoCount" class="accent"></span>
+          </button>
           <div class="space"></div>
           <button
             data-action="commands"
@@ -184,14 +195,26 @@
                 </button>
               </div>
               <div class="settings">
-                <button
-                  class="mode"
-                  data-action="mode"
-                  title="Cambiar modo (Shift+Tab)"
-                  data-en-title="Change mode (Shift+Tab)"
-                >
-                  <span id="mode">Agente</span> ▾
-                </button>
+                <div class="modes" role="group" aria-label="Modo" data-en-label="Mode">
+                  <button data-mode="ask" title="Solo conversación" data-en-title="Conversation only">
+                    Chat
+                  </button>
+                  <button
+                    data-mode="plan"
+                    title="Lecturas con permiso"
+                    data-en-title="Ask before reading"
+                  >
+                    Plan
+                  </button>
+                  <button
+                    data-mode="agent"
+                    title="Usar herramientas con permiso"
+                    data-en-title="Use tools with approval"
+                    data-en="Agent"
+                  >
+                    Agente
+                  </button>
+                </div>
                 <span class="quiet">/</span><button data-action="agents" id="agent"></button>
                 <span class="space wide"></span>
                 <button
@@ -266,7 +289,11 @@
         </div>
       </div>
       <footer>
-        <b id="engine"></b> · <span id="status"></span><span class="space"></span
+        <b id="engine"></b> · <span id="status"></span>
+        <button id="projectPath" title="Copiar ruta" data-en-title="Copy path">
+          <svg><use href="#folder" /></svg><span dir="auto"></span>
+        </button>
+        <span class="space"></span
         ><button data-action="new">
           <svg><use href="#undo" /></svg><span data-en="New session">Nueva sesión</span>
         </button>

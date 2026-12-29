@@ -1,9 +1,9 @@
 // Exercise the actual server and browser client across process restarts, using
 // a disposable profile and no provider secrets or model requests.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 
@@ -33,11 +33,16 @@ const browser = await chromium.launch({
   channel: process.platform === 'win32' ? 'msedge' : 'chrome',
   headless: true,
   chromiumSandbox: true,
+  ignoreDefaultArgs: ['--hide-scrollbars'],
 })
 const errors = []
 async function run(dir, action, demo = true) {
   const cwd = join(home, dir, 'app')
   mkdirSync(cwd, { recursive: true })
+  if (!existsSync(join(cwd, '.git')))
+    execFileSync('git', ['init', '-q', '-b', 'main', cwd], { env, windowsHide: true, stdio: 'ignore' })
+  if (dir === 'b')
+    execFileSync('git', ['init', '-q', '-b', 'staging', join(cwd, 'api')], { env, windowsHide: true })
   const proc = spawn(
     exe,
     [
@@ -70,14 +75,82 @@ async function run(dir, action, demo = true) {
     const snap = async (name) => {
       if (traces) await page.screenshot({ path: join(traces, name + '.png') })
     }
-    await action(page, active, snap)
+    await action(page, active, snap, cwd)
   } finally {
     await page.close()
     proc.kill()
     await done
   }
 }
+async function testAgent() {
+  const agent = spawn(exe, ['--no-env-file', 'test/opencode.integration.ts', '--ui'], {
+    env,
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+    timeout: 60000,
+  })
+  const done = once(agent, 'exit')
+  const page = await browser.newPage()
+  try {
+    const address = await Promise.race([
+      once(agent.stdout, 'data'),
+      done.then(() => {
+        throw Error('Agent test stopped before UI was ready')
+      }),
+    ])
+    const url = address[0].toString().trim()
+    assert.equal(new URL(url).hostname, '127.0.0.1')
+    agent.stdout.resume()
+    await page.setViewportSize({ width: 1480, height: 860 })
+    page.setDefaultTimeout(12000)
+    await page.goto(url)
+    await page.locator('[data-mode=ask]').click()
+    await page.waitForSelector('[data-mode=ask][aria-pressed=true]')
+    await page.locator('#prompt').fill('Hola')
+    await page.keyboard.press('Enter')
+    await page.locator('.answer', { hasText: 'Hola café' }).waitFor()
+    await page.locator('[data-mode=agent]').click()
+    await page.waitForSelector('[data-mode=agent][aria-pressed=true]')
+    await page
+      .locator('#prompt')
+      .fill('Espresso de prueba. Usa la herramienta del servidor cafe y confirma el origen.')
+    await page.keyboard.press('Enter')
+    await page.locator('[data-action=allow]').waitFor()
+
+    assert.match(await page.locator('.step-name').innerText(), /MCP · cafe \/ brew_espresso/)
+    assert.match(await page.locator('.service.waiting').innerText(), /cafe/)
+    assert.equal(await page.locator('.service.in-use').count(), 0)
+    assert.match(await page.locator('#phase').innerText(), /Esperando permiso/)
+    const moreSkills = await page.locator('#panel-skills > button').first().count()
+    if (moreSkills) {
+      const more = await page.locator('#panel-skills > button').boundingBox()
+      const sessions = await page.locator('.sessions').boundingBox()
+      assert.ok(more.y + more.height <= sessions.y, 'Skills link must stay above sessions')
+    }
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpApproval.png') })
+    await page.locator('[data-action=allow]').click()
+    await page.locator('.service.in-use').waitFor()
+    assert.match(await page.locator('#phase').innerText(), /Ejecutando/)
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpRunning.png') })
+    await page.locator('.answer', { hasText: 'Costa Rica' }).waitFor()
+
+    await page.waitForSelector('.step.done')
+    assert.equal(await page.locator('.service.in-use').count(), 0)
+    if (process.env.BNCF_SHOTS)
+      await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpResult.png') })
+  } finally {
+    agent.stdin.end()
+    await page.close()
+    await done
+  }
+  assert.equal(agent.exitCode, 0)
+  console.log('PASS Chat to Agent via SDK, visible MCP call, approval and result')
+}
+
 try {
+  await testAgent()
   await run('a', async (p, active, snap) => {
     await p.keyboard.press('Control+n')
     await active(2)
@@ -98,7 +171,31 @@ try {
     }
     await snap('Pestanas')
   })
-  await run('b', async (p, active, snap) => {
+  await run('b', async (p, active, snap, cwd) => {
+    await p.locator('#branchName', { hasText: 'main' }).waitFor()
+    assert.equal(await p.locator('#repoCount').textContent(), '+1')
+    assert.equal(await p.locator('#projectPath span').textContent(), cwd)
+    assert.equal(await p.locator('#workspace').textContent(), 'app')
+    await p.locator('#project').click()
+    await p.locator('.choice', { hasText: 'main' }).waitFor()
+    await p.locator('.choice', { hasText: 'api  ·  staging' }).waitFor()
+    await p.keyboard.press('Escape')
+    execFileSync('git', ['-C', cwd, 'symbolic-ref', 'HEAD', 'refs/heads/feature/test-branch'], {
+      env,
+      windowsHide: true,
+    })
+    await p.locator('#branchName', { hasText: 'feature/test-branch' }).waitFor()
+    await p.locator('[data-mode=ask]').click()
+    await p.waitForSelector('[data-mode=ask][aria-pressed=true]')
+    assert.equal(await p.locator('#perms').textContent(), 'Chat only')
+    await p.locator('#prompt').fill('/agent')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('[data-mode=agent][aria-pressed=true]')
+    await p.locator('[data-mode=plan]').click()
+    await p.waitForSelector('[data-mode=plan][aria-pressed=true]')
+    await p.locator('[data-mode=agent]').click()
+    await p.waitForSelector('[data-mode=agent][aria-pressed=true]')
+    console.log('PASS live Git branch, full path and Chat / Plan / Agent controls')
     assert.equal(await p.locator('[role=tab]').count(), 1)
     assert.equal(await p.locator('#prompt').inputValue(), '')
     assert.equal(await p.locator('html').getAttribute('lang'), 'en')
@@ -143,6 +240,45 @@ try {
     assert.ok(await p.locator('#activity .brand-mark').evaluate((el) => el.getAnimations().length > 0))
     await snap('Active')
     await p.unroute('**/state?*', progress)
+    const overflow = async (route) => {
+      const response = await route.fetch()
+      if (response.status() !== 200) return route.fulfill({ response })
+      const snapshot = await response.json()
+      const s = snapshot.state
+      const entries = Array.from({ length: 18 }, (_, i) => i + 1)
+      s.history[0].tasks = entries.map((i) => ({
+        id: String(i),
+        status: 'done',
+        name: 'Read file ' + i,
+      }))
+      s.changes = entries.map((i) => ({ ...s.changes[0], file: 'src/search-' + i + '.ts' }))
+      s.skills = entries.map((i) => ({ id: String(i), name: 'review-' + i, description: 'Review' }))
+      s.services = entries.map((i) => ({ name: 'db-' + i, status: 'connected' }))
+      s.sessions = entries.map((i) => ({ ...s.sessions[0], id: String(i), title: 'Task ' + i }))
+      s.busy = true
+      s.thinking = true
+      s.startedAt = Date.now() - 19000
+      await route.fulfill({ response, json: snapshot })
+    }
+    await p.route('**/state?*', overflow)
+    await p.reload()
+    await p.locator('#phase', { hasText: 'Thinking' }).waitFor()
+    for (const id of ['tasksList', 'changesList', 'mcpList', 'skillsList', 'sessionList', 'log']) {
+      assert.ok(
+        await p.locator('#' + id).evaluate((list) => {
+          const top = list.scrollTop
+          list.scrollTop = top ? 0 : 40
+          return (
+            list.scrollHeight > list.clientHeight &&
+            list.scrollTop !== top &&
+            list.offsetWidth > list.clientWidth
+          )
+        }),
+        id + ' must have a usable scrollbar',
+      )
+    }
+    await p.unroute('**/state?*', overflow)
+    console.log('PASS thinking phase and independent scrollbars for all panels')
     await p.addInitScript(() => {
       window.copyCoffee = async (text) => {
         window.copied = text

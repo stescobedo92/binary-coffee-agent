@@ -515,20 +515,65 @@ main {
   flex-wrap: wrap;
   margin-top: 12px;
 }
-.event .caret {
-  width: 12px;
-  text-align: center;
+.event summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.event[open] {
+  margin-bottom: 12px;
+}
+.step {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  border-left: 1px solid var(--rule);
+  padding: 5px 0 5px 14px;
+  margin-left: 5px;
+}
+.step:first-of-type {
+  margin-top: 6px;
+}
+.step .step-name {
+  color: var(--txt);
+  font-weight: 600;
+}
+.step .step-details {
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.step .step-state,
+.step .step-time {
+  font-size: 12px;
   color: var(--quiet);
 }
-#trace {
-  font-size: 13px;
-  color: var(--dim);
-  border-left: 1px solid var(--rule);
-  padding-left: 14px;
-  margin: 6px 0 10px 5px;
+.step .step-mark.done {
+  color: var(--plus);
 }
-#trace > div {
-  margin: 3px 0;
+.step.waiting .step-state,
+.step-mark.waiting,
+#info .service.waiting small {
+  color: var(--syntax-string);
+}
+.step .step-mark.failed,
+.step.failed .step-state {
+  color: var(--minus);
+}
+.step .step-mark.running,
+.step.running .step-state,
+#info .service.in-use,
+#info .service.in-use small {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-motion) .step-mark.running {
+    animation: spin 1.4s linear infinite;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .patch {
   margin: 17px 0;
@@ -877,8 +922,22 @@ textarea::placeholder {
   gap: 7px;
   padding: 2px;
 }
-.mode {
+.modes {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+}
+.settings .modes button {
+  color: var(--dim);
+  padding: 2px 10px;
+  border-radius: 4px;
+}
+.settings .modes [aria-pressed='true'] {
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   font-weight: 600;
 }
 .lower {
@@ -970,7 +1029,7 @@ aside .task > span:first-child {
   display: none;
 }
 footer {
-  height: 38px;
+  min-height: 38px;
   border-top: 1px solid var(--rule);
   background: var(--side);
   color: var(--dim);
@@ -1452,8 +1511,21 @@ dialog::backdrop {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-#workspace {
-  max-width: 24ch;
+#project {
+  min-width: 0;
+  flex-shrink: 1;
+  gap: 10px;
+}
+#project > svg {
+  color: var(--quiet);
+}
+#project .branch {
+  color: var(--link);
+  min-width: 0;
+}
+#workspace,
+#branchName {
+  max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1614,7 +1686,10 @@ aside h2 {
   margin: 0 15px;
   padding: 10px 0 14px;
   border-top: 1px solid var(--rule);
-  flex: none;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 35%;
+  min-height: 0;
 }
 .sessions h2 {
   padding-left: 5px;
@@ -1659,8 +1734,8 @@ aside h2 {
   outline: none;
 }
 #sessionList {
-  min-height: min(21vh, 180px);
-  max-height: min(32vh, 330px);
+  min-height: 0;
+  flex: 1;
   padding-right: 3px;
 }
 .board #sessionList {
@@ -1852,9 +1927,8 @@ aside h2 {
   margin-top: 10px;
 }
 @media (max-height: 590px) {
-  #sessionList {
-    min-height: 18vh;
-    max-height: 27vh;
+  .sessions {
+    flex-basis: 38%;
   }
 }
 @media (max-width: 960px) {
@@ -1866,16 +1940,16 @@ aside h2 {
   font-size: 12px;
   line-height: 1;
 }
-@media (max-height: 820px) {
+@media (max-height: 970px) {
   #overview {
-    gap: 9px;
-    padding: 14px 18px 10px;
+    gap: 7px;
+    padding: 10px 18px;
   }
   #overview .group + .group {
-    padding-top: 9px;
+    padding-top: 7px;
   }
   #overview h2 {
-    margin-bottom: 5px;
+    margin-bottom: 4px;
   }
   .sessions {
     padding: 6px 0 10px;
@@ -1944,6 +2018,53 @@ aside h2 {
 }
 #overview .group {
   min-width: 0;
+  flex: none;
+}
+#overview .group:has(.panel-list) {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 74px;
+}
+#overview .group:has(.panel-list + button) {
+  min-height: 104px;
+}
+#overview .group > :is(h2, button) {
+  flex: none;
+}
+.panel-list {
+  overflow: auto;
+  min-height: 26px;
+  max-height: clamp(86px, 12vh, 144px);
+  padding-right: 3px;
+}
+#skillsList {
+  max-height: 133px;
+}
+#mcpList {
+  max-height: 81px;
+}
+@media (max-height: 970px) {
+  #skillsList {
+    max-height: 78px;
+  }
+}
+.panel-list,
+#overview,
+#sessionList,
+#log,
+#options {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--dim) 52%, var(--bg)) transparent;
+}
+.panel-list button {
+  min-height: 26px;
+}
+.panel-list button .name {
+  white-space: normal;
+}
+#overview .group > button.accent {
+  margin-top: 3px;
 }
 #overview .task {
   overflow-wrap: anywhere;
@@ -1975,4 +2096,71 @@ aside h2 {
 .manual-link input {
   margin-top: 8px;
   font-size: 12px;
+}
+#projectPath {
+  color: var(--dim);
+  min-width: 0;
+  font: 12px/1.45 var(--mono);
+  padding-left: 12px;
+  margin-left: 5px;
+  border-left: 1px solid var(--rule);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#projectPath span {
+  max-height: 4.35em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#projectPath:hover {
+  color: var(--link);
+}
+footer > [data-action='new'],
+#engine {
+  flex: none;
+}
+@media (max-width: 960px) {
+  footer {
+    flex-wrap: wrap;
+    padding-block: 6px;
+    row-gap: 4px;
+  }
+  #projectPath {
+    order: 2;
+    flex-basis: 100%;
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
+}
+@media (max-width: 680px) {
+  #project,
+  #project .branch {
+    gap: 5px;
+  }
+  #project > svg {
+    display: none;
+  }
+  #project {
+    font-size: 11px;
+  }
+  .settings .modes button {
+    padding: 2px 6px;
+  }
+  footer #status {
+    max-width: calc(100% - 165px);
+  }
+}
+@media (max-width: 470px) {
+  .top {
+    flex-wrap: wrap;
+    padding-block: 6px;
+  }
+  #project {
+    order: 2;
+    flex: 1 0 100%;
+  }
+  #project > svg {
+    display: block;
+  }
 }

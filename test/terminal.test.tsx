@@ -157,7 +157,11 @@ test('connect in the terminal masks a pasted key and returns to models without s
     async cancel() {},
     async reply() {},
   }
-  const app = new Workspace(engine, { workspace: 'atlas', branch: '' }, 'es')
+  const app = new Workspace(
+    engine,
+    { workspace: 'atlas', branch: 'feature/search', path: 'C:\\work\\atlas' },
+    'es',
+  )
   await app.start()
   let reopened = 0
   const ui = await testRender(
@@ -180,9 +184,10 @@ test('connect in the terminal masks a pasted key and returns to models without s
   try {
     await ui.renderOnce()
     const lines = ui.captureCharFrame().split('\n')
-    expect(lines[0]?.startsWith('╭')).toBe(true)
-    expect(lines[0]?.trimEnd().endsWith('╮')).toBe(true)
-    expect(lines[61]?.startsWith('╰')).toBe(true)
+    expect(lines[0]).not.toContain('╭')
+    expect(lines.slice(0, 4).join('')).toContain('feature/search')
+    expect(lines[61]).toContain('C:\\work\\atlas')
+    expect(ui.captureCharFrame()).toContain('[Agente]')
     ui.mockInput.pressKey('p', { ctrl: true })
     ui.mockInput.pressEnter()
     await ui.renderOnce()

@@ -4,6 +4,13 @@ export type Model = { id: string; provider: string; label: string; context: numb
 export type Agent = { id: string; name: string; description: string }
 export type Skill = { id: string; name: string; description: string }
 export type Service = { name: string; status: string }
+export type Repository = { name: string; branch: string; path: string }
+export type ProjectLocation = {
+  workspace: string
+  branch: string
+  path?: string
+  repositories?: Repository[]
+}
 export type Catalog = { models: Model[]; agents: Agent[]; skills: Skill[]; services: Service[] }
 export type Connection = {
   id: string
@@ -20,8 +27,23 @@ export type AuthPrompt = {
   instructions?: string
 }
 export type Change = { file: string; patch: string; additions: number; deletions: number }
-export type Permission = { id: string; action: string; details: string; files?: Change[] }
-export type Task = { id: string; name: string; status: 'running' | 'done' | 'failed' }
+export type Permission = {
+  id: string
+  action: string
+  details: string
+  files?: Change[]
+  taskID?: string
+}
+export type Task = {
+  id: string
+  name: string
+  status: 'running' | 'done' | 'failed'
+  server?: string
+  detail?: string
+  startedAt?: number
+  elapsedMs?: number
+  offset?: number
+}
 export type Prompt = {
   text: string
   mode: Mode

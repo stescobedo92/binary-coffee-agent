@@ -16,6 +16,35 @@ import { identity } from '../core/identity'
 import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
 
+// The SDK prefixes exported tool names with the server ID. Longer IDs win
+// when two servers share a prefix, e.g. github and github_enterprise.
+export function mcpOwner(name: string, servers: readonly string[]) {
+  return servers.find((id) =>
+    [id, id.replace(/[^a-zA-Z0-9_-]/g, '_')].some(
+      (prefix) => name.startsWith(prefix + '_') || name.startsWith('mcp__' + prefix + '__'),
+    ),
+  )
+}
+
+// Only persist an allowlisted, short description. Tool arguments, shell
+// commands, raw results and reasoning deltas never go into the activity log.
+function toolDetail(name: string, input: Record<string, unknown>) {
+  const value = ['read', 'write', 'edit', 'list', 'glob', 'grep'].includes(name)
+    ? (input.filePath ?? input.path)
+    : ['bash', 'shell', 'task'].includes(name)
+      ? input.description
+      : undefined
+  if (typeof value !== 'string') return
+  return message(value).replace(/\s+/g, ' ').slice(0, 140)
+}
+
+const instructions: Record<Mode, string> = {
+  agent:
+    'Use available workspace tools and relevant MCP tools to carry out the requested task. Check the result and report what actually ran. Respect the permission decisions of the user.',
+  plan: 'Plan the requested work. You may request read access to inspect the project. Do not modify files or execute commands.',
+  ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
+}
+
 export interface OpenOptions {
   directory: string
   home?: string
@@ -109,6 +138,8 @@ export class OpenCodeEngine implements Engine {
   private proposals = new Map<string, Change[]>()
   private applied = new Map<string, Change>()
   private children = new Set<string>()
+  private servers: string[] = []
+  private tools = new Map<string, { name: string; server?: string }>()
   private running = false
   private get location() {
     return { directory: this.options.directory }
@@ -198,6 +229,7 @@ export class OpenCodeEngine implements Engine {
       ])
     }
     if (rev !== this.revision || this.abort.signal.aborted) return
+    this.servers = servers.data.map((s) => safeText(s.name)).sort((a, b) => b.length - a.length)
     const labels = new Map(
       providers.data
         .filter((p) => allowed(p.id, p.canonical, p.integrationID, p.name))
@@ -286,6 +318,13 @@ export class OpenCodeEngine implements Engine {
             ' unless the user explicitly asks for a different language. Preserve identifiers, commands and quoted source text.',
         })
       }
+      if (this.current?.mode !== p.mode)
+        await this.sdk.experimental.session.instructions.entry.put({
+          sessionID: this.session,
+          key: 'bncf.mode',
+          value: instructions[p.mode],
+        })
+      this.tools.clear()
       this.current = p
       await this.sdk.sessions.prompt({
         sessionID: this.session,
@@ -348,7 +387,13 @@ export class OpenCodeEngine implements Engine {
         .join('\n')
       this.emit({
         type: 'permission',
-        request: { id, action: safeText(action), details: safeText(details), files },
+        request: {
+          id,
+          action: safeText(action),
+          details: safeText(details),
+          files,
+          taskID: e.data.source?.id,
+        },
       })
       return
     }
@@ -366,12 +411,25 @@ export class OpenCodeEngine implements Engine {
       case 'session.text.delta':
         this.emit({ type: 'delta', text: safeText(e.data.delta) })
         break
-      case 'session.tool.input.started':
+      case 'session.tool.input.started': {
+        const name = safeText(e.data.name)
+        const tool = { name, server: mcpOwner(name, this.servers) }
+        this.tools.set(e.data.id, tool)
         this.emit({
           type: 'task',
-          task: { id: e.data.id, name: safeText(e.data.name), status: 'running' },
+          task: { id: e.data.id, ...tool, status: 'running' },
         })
         break
+      }
+      case 'session.tool.called': {
+        const tool = this.tools.get(e.data.id)
+        if (tool && !tool.server) {
+          const detail = toolDetail(tool.name, e.data.input)
+          if (detail)
+            this.emit({ type: 'task', task: { id: e.data.id, ...tool, detail, status: 'running' } })
+        }
+        break
+      }
       case 'session.tool.success':
       case 'session.tool.failed':
         if (e.type === 'session.tool.success') {
@@ -382,10 +440,11 @@ export class OpenCodeEngine implements Engine {
           type: 'task',
           task: {
             id: e.data.id,
-            name: '',
+            name: this.tools.get(e.data.id)?.name ?? 'tool',
             status: e.type === 'session.tool.success' ? 'done' : 'failed',
           },
         })
+        this.tools.delete(e.data.id)
         break
       case 'session.step.ended': {
         const t = e.data.tokens

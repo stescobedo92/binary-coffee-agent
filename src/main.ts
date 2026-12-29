@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { statSync } from 'node:fs'
 import { message, safeText, type Language } from './core/engine'
 import { git, projectRoot, prepareStorage } from './storage/project'
+import { observeRepositories } from './storage/repositories'
 import { ProjectStore } from './storage/sqlite'
 import { Application } from './core/application'
 import { Workspace } from './core/workspace'
@@ -26,6 +27,7 @@ const help = `Binary Coffee CLI · bncf 0.1.0
   --native          Text-only OpenTUI (F2 in graphical terminals)
   --demo            Offline demo with simulated edits
   --lang en|es      Language of the interface and replies (default en)
+  --mode agent|chat|plan   Set the mode of the active session
   --trust-project   Allow project OpenCode settings and MCP servers
   --no-motion       Disable animations
   --version         Print version
@@ -67,6 +69,7 @@ async function run() {
       version: { type: 'boolean', short: 'v' },
       lang: { type: 'string' },
       model: { type: 'string' },
+      mode: { type: 'string' },
       demo: { type: 'boolean' },
       web: { type: 'boolean' },
       native: { type: 'boolean' },
@@ -81,6 +84,8 @@ async function run() {
   if (v.help) return console.log(help)
   if (v.version) return console.log('bncf 0.1.0')
   if (v.lang && v.lang !== 'es' && v.lang !== 'en') throw Error('--lang es|en')
+  if (v.mode !== undefined && !['agent', 'plan', 'chat'].includes(v.mode))
+    throw Error('--mode agent|chat|plan')
   const lang: Language = v.lang === 'es' ? 'es' : 'en'
   const directory = resolve(process.env.BNCF_WORKDIR ?? process.cwd(), v.cwd ?? '.')
   if (!statSync(directory).isDirectory()) throw Error('--cwd DIR')
@@ -97,12 +102,12 @@ async function run() {
   if (positionals.length) throw Error(help)
   const root = projectRoot(directory)
   const files: string[] = []
+  const initialMode = v.mode === 'chat' ? 'ask' : v.mode
   function create(demo: boolean) {
     const engine = demo
       ? new DemoEngine()
       : new OpenCodeEngine({ directory, personalMcp, trustProject: v['trust-project'] })
-    const workspace = demo ? '~/atlas' : safeText(basename(root) || root)
-    const branch = demo ? 'main' : safeText(git(directory, 'branch', '--show-current').trim())
+    const workspace = safeText(basename(root) || root)
     files.splice(
       0,
       files.length,
@@ -116,12 +121,14 @@ async function run() {
     const store = new ProjectStore(root, engine.name)
     const workspaceApp = new Workspace(
       engine,
-      { workspace, branch },
+      { workspace, branch: '', path: safeText(directory) },
       v.lang ? lang : undefined,
       v.model ?? (demo ? demoModel : undefined),
       store,
       demo ? undefined : githubReviews(root),
     )
+    workspaceApp.observeProject((update) => observeRepositories(root, directory, update))
+    if (initialMode && !demo) void workspaceApp.dispatch({ type: 'mode', value: initialMode })
     return workspaceApp
   }
   const initial = create(!!v.demo)
@@ -136,6 +143,7 @@ async function run() {
     else {
       await seedDemo(initial)
     }
+    if (initialMode) await initial.dispatch({ type: 'mode', value: initialMode })
   }
   if (v.web) {
     const { serve } = await import('./web/server')
@@ -199,6 +207,18 @@ async function run() {
   let server: Awaited<ReturnType<typeof import('./web/server').serve>> | undefined
   let surface: Awaited<ReturnType<typeof attachSurface>>
   let clamp = false
+  let originalBackground: string | undefined
+  // Windows Terminal paints padding and partial cells outside the Sixel
+  // grid with its default background. Set only this tab's color and restore
+  // the exact previous value when leaving the alternate screen.
+  if (process.env.WT_SESSION && !process.env.SSH_CONNECTION) {
+    const palette = await renderer.getPalette({ size: 1, timeout: 180 }).catch(() => undefined)
+    const background = palette?.defaultBackground
+    if (background && /^#[\da-f]{6}$/i.test(background)) {
+      originalBackground = background
+      process.stdout.write('\x1b]11;#121514\x1b\\')
+    }
+  }
   const restoreTerminal = () => {
     if (clamp) process.stdout.write('\x1b[?80l')
     clamp = false
@@ -238,6 +258,7 @@ async function run() {
       )
     await renderer.closed
   } finally {
+    if (originalBackground) process.stdout.write('\x1b]11;' + originalBackground + '\x1b\\')
     restoreTerminal()
     process.off('message', retryAuth)
     surface?.bridge.close()

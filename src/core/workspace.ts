@@ -1,4 +1,12 @@
-import { keyOf, message, safeText, type Engine, type Language, type Model } from './engine'
+import {
+  keyOf,
+  message,
+  safeText,
+  type Engine,
+  type Language,
+  type Model,
+  type ProjectLocation,
+} from './engine'
 import type { WorkspaceStore } from './snapshot'
 import { Session, type Action, type State } from './session'
 import { preview, referencedPulls, type Checks, type Pull, type ReviewSource } from './review'
@@ -65,13 +73,14 @@ export class Workspace {
   private refreshing = false
   private refreshPending = false
   private readonly abort = new AbortController()
+  private stopWatching?: () => void
   private get current() {
     return this.entries.get(this.active)!.session
   }
 
   constructor(
     engine: Engine,
-    private location: { workspace: string; branch: string },
+    private location: ProjectLocation,
     lang?: Language,
     preferred?: string,
     private store?: WorkspaceStore,
@@ -106,6 +115,7 @@ export class Workspace {
   get state(): ViewState {
     return {
       ...this.current.state,
+      ...this.location,
       error: this.saveError ?? this.current.state.error,
       active: this.active,
       open: [...this.open],
@@ -133,6 +143,14 @@ export class Workspace {
         }
       }),
     }
+  }
+  observeProject(watch: (update: (location: ProjectLocation) => void) => () => void) {
+    this.stopWatching?.()
+    this.stopWatching = watch((location) => {
+      if (this.closed) return
+      this.location = location
+      this.publish()
+    })
   }
   private add(session: Session, existing?: string, unread = false) {
     const id = existing ?? String(this.counter + 1)
@@ -314,6 +332,7 @@ export class Workspace {
     this.flush()
     this.closed = true
     clearInterval(this.refreshTimer)
+    this.stopWatching?.()
     this.abort.abort()
     this.listeners.clear()
     try {

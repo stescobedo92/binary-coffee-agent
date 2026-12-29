@@ -24,6 +24,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       break
     case 'tools/call':
+      if (process.env.COFFEE_UI === '1') await new Promise((resolve) => setTimeout(resolve, 1250))
       result = { content: [{ type: 'text', text: 'espresso-ready-' + process.env.COFFEE_ORIGIN }] }
       break
     default:

@@ -1,8 +1,12 @@
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { projectRoot } from '../src/storage/project'
+import { observeRepositories } from '../src/storage/repositories'
 import { mkdir, rm } from 'node:fs/promises'
 import { strict as assert } from 'node:assert'
 import { OpenCodeEngine } from '../src/engines/opencode'
 import { Session } from '../src/core/session'
+import { Workspace } from '../src/core/workspace'
+import { serve } from '../src/web/server'
 
 // Run in its own process. Never read developer credentials or send requests off loopback.
 const dir = join(import.meta.dir, '..', 'node_modules', '.temp', crypto.randomUUID())
@@ -64,7 +68,17 @@ const server = Bun.serve({
       '\n\n'
     let result =
       chunk({ role: 'assistant', content: 'Hola ' }) + chunk({ content: 'café' }) + chunk({}, 'stop')
-    if ((edit || (brew && mcpName)) && tools?.length) {
+    if (body.includes('Espresso de prueba') && body.includes('espresso-ready-CostaRica'))
+      result =
+        chunk({
+          role: 'assistant',
+          content: 'El servidor de prueba confirmó el espresso de Costa Rica.',
+        }) + chunk({}, 'stop')
+    if (
+      (edit ||
+        (brew && mcpName && (body.includes('Brew a coffee') || body.includes('Espresso de prueba')))) &&
+      tools?.length
+    ) {
       const invoke = brew
       edit = false
       brew = false
@@ -103,7 +117,10 @@ await Bun.write(
           '--no-env-file',
           join(import.meta.dir, 'fixtures', 'mcp-server.mjs'),
         ],
-        environment: { COFFEE_ORIGIN: 'CostaRica' },
+        environment: {
+          COFFEE_ORIGIN: 'CostaRica',
+          COFFEE_UI: process.argv.includes('--ui') ? '1' : '0',
+        },
         enabled: true,
       },
     },
@@ -145,6 +162,32 @@ const engineOptions = {
 }
 const engine = new OpenCodeEngine(engineOptions)
 const app = new Session(engine, { workspace: dir, branch: '' }, 'es', 'localtest/bean')
+async function exerciseAgentUI() {
+  const root = projectRoot(dir)
+  const workspace = new Workspace(
+    engine.fork(),
+    { workspace: basename(root), branch: '', path: dir },
+    'es',
+    'localtest/bean',
+  )
+  workspace.observeProject((update) => observeRepositories(root, dir, update))
+  let ui: Awaited<ReturnType<typeof serve>> | undefined
+  try {
+    await workspace.start()
+    ui = await serve(workspace, [], true)
+    brew = true
+    brewResult = false
+    // Pass the ephemeral address through the test harness's private pipe.
+    console.log(ui.url)
+    await Bun.stdin.text()
+    assert(brewResult)
+    console.log('OK · UI Chat to Agent · visible MCP call · approval · tool result')
+  } finally {
+    brew = false
+    ui?.stop()
+    await workspace.close()
+  }
+}
 async function until(fn: () => boolean) {
   const deadline = Date.now() + 15000
   while (!fn()) {
@@ -207,10 +250,17 @@ try {
   assert.equal(language, 'en')
   assert(!brewResult)
   const mcpRequest = app.state.permissions[0]
+  const tool = app.state.history.at(-1)?.tasks.at(-1)
+  assert.equal(tool?.server, 'cafe')
+  assert.equal(tool?.name, 'cafe_brew_espresso')
+  assert.equal(tool?.status, 'running')
   assert(mcpRequest, 'MCP permission required before execution')
   await app.dispatch({ type: 'reply', id: mcpRequest.id, allow: true })
   await until(() => !app.state.busy)
   assert(brewResult, 'MCP result must reach the next model request')
+  if (process.argv.includes('--ui')) await exerciseAgentUI()
+  assert.equal(tool?.status, 'done')
+  assert.ok((tool?.elapsedMs ?? -1) >= 0)
   console.log(
     'OK · local stdio MCP call and result · permission · Spanish and English session instructions',
   )
@@ -225,6 +275,7 @@ try {
     assert.equal(await Bun.file(target).text(), 'one\n')
     const permission = app.state.permissions[0]!
     assert.equal(permission?.action, 'edit')
+    assert.equal(app.state.history.at(-1)?.tasks.at(-1)?.detail, target)
     assert.match(permission.files?.[0]?.patch ?? '', /-one\n\+two/)
     await app.dispatch({ type: 'reply', id: permission.id, allow })
     await until(() => !app.state.busy)

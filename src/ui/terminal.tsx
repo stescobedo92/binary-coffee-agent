@@ -27,7 +27,13 @@ import {
   accountLabel,
   isMenu,
   menu,
+  modes,
   modeName,
+  taskName,
+  taskStatus,
+  waitingForApproval,
+  taskTime,
+  turnParts,
   nextMode,
   parse,
   percent,
@@ -232,7 +238,7 @@ export function Terminal(props: {
         break
       default:
         if (!isMenu(key)) return
-        if (s().busy && key !== 'sessions' && key !== 'commands') return
+        if (s().busy && !['sessions', 'commands', 'repos'].includes(key)) return
         search('')
         show(key)
         select(initialChoice(s(), key, options()))
@@ -253,6 +259,7 @@ export function Terminal(props: {
       return
     }
     show(undefined)
+    if (item.copyPath) void clipboard.write(item.copyPath)
     if (item.command) open(item.command)
     if (item.action) void send(item.action)
     if (item.insert) input.insertText(item.insert)
@@ -268,6 +275,11 @@ export function Terminal(props: {
     if (typeof result === 'string') {
       if (value.trim().startsWith('/')) input.setText('')
       open(result)
+      return
+    }
+    if (result.type === 'mode') {
+      input.setText('')
+      void send(result)
       return
     }
     if (!s().model) return open('models')
@@ -480,20 +492,39 @@ export function Terminal(props: {
         <box flexDirection="row" gap={1}>
           <text fg={theme().fg}>●</text>
           <box flexGrow={1} minWidth={0} gap={spacious() ? 1 : 0}>
-            <Show
-              when={raw()}
-              fallback={<Markdown blocks={markdown(text() || (s().busy ? '…' : ''))} />}
-            >
-              <text fg={theme().fg}>{text()}</text>
+            <Show when={!raw()} fallback={<text fg={theme().fg}>{text()}</text>}>
+              <For each={(s(), turnParts(p.item))}>
+                {(part) =>
+                  typeof part === 'string' ? (
+                    <Markdown blocks={markdown(part)} />
+                  ) : (
+                    <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
+                      <For each={part}>
+                        {(task) => (
+                          <text fg={theme().dim}>
+                            <span
+                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                            >
+                              {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
+                            </span>
+                            <span style={{ fg: theme().fg }}>{taskName(task)}</span>
+                            {[task.detail, taskStatus(s(), task), taskTime(task)]
+                              .filter(Boolean)
+                              .map((v) => ' · ' + v)
+                              .join('')}
+                          </text>
+                        )}
+                      </For>
+                    </box>
+                  )
+                }
+              </For>
+              <Show when={!text() && !p.item.tasks.length && s().busy}>
+                <text fg={theme().dim}>…</text>
+              </Show>
             </Show>
             <Show when={p.item.interrupted}>
               <text fg={theme().dim}>{t('Interrumpido', 'Interrupted')}</text>
-            </Show>
-            <Show when={(s(), p.item.tasks.length) > 0}>
-              <text fg={theme().dim}>
-                {'▸ ' +
-                  (s(), p.item.tasks.map((x) => (x.status === 'done' ? '✓ ' : '') + x.name).join(' · '))}
-              </text>
             </Show>
             <box flexDirection="row" alignItems="center" gap={1}>
               <Icon id={p.item.model.icon} />
@@ -696,14 +727,7 @@ export function Terminal(props: {
       justifyContent="center"
       backgroundColor={light() ? '#eff4f1' : '#0b0e0d'}
     >
-      <box
-        height={height()}
-        width={width()}
-        backgroundColor={theme().bg}
-        border
-        borderStyle="rounded"
-        borderColor={theme().rule}
-      >
+      <box height={height()} width={width()} backgroundColor={theme().bg}>
         <box
           flexDirection="row"
           alignItems="center"
@@ -718,11 +742,16 @@ export function Terminal(props: {
             <b>{compact() ? 'bncf' : 'Binary Coffee'}</b>
           </text>
           <Show when={!compact()}>
-            <text fg={theme().dim}>{' │  ' + s().workspace}</text>
-            <Show when={s().branch}>
-              <box flexDirection="row" gap={1}>
+            <text fg={theme().dim} onMouseDown={() => open('repos')}>
+              {' │  ' + (s().repositories?.[0]?.name ?? s().workspace)}
+            </text>
+            <Show when={s().branch || s().repositories?.length}>
+              <box flexDirection="row" gap={1} onMouseDown={() => open('repos')}>
                 <Icon id="ui-branch" />
-                <text fg={theme().dim}>{s().branch}</text>
+                <text fg={theme().link}>
+                  {(s().branch || s().repositories?.[0]?.branch || '') +
+                    ((s().repositories?.length ?? 0) > 1 ? ' +' + (s().repositories!.length - 1) : '')}
+                </text>
               </box>
             </Show>
           </Show>
@@ -971,9 +1000,18 @@ export function Terminal(props: {
                 gap={compact() ? 0 : 1}
               >
                 <box flexDirection="row" gap={1}>
-                  <text fg={theme().green} onMouseDown={() => open('mode')}>
-                    {modeName(s().mode, s().lang) + ' ▾'}
-                  </text>
+                  <For each={modes}>
+                    {(mode) => (
+                      <text
+                        fg={s().mode === mode ? theme().green : theme().dim}
+                        onMouseDown={() => void send({ type: 'mode', value: mode })}
+                      >
+                        {s().mode === mode
+                          ? '[' + modeName(mode, s().lang) + ']'
+                          : modeName(mode, s().lang)}
+                      </text>
+                    )}
+                  </For>
                   <text fg={theme().dim}>/</text>
                   <text fg={theme().fg} onMouseDown={() => open('agents')}>
                     {s().mode === 'plan' ? 'Plan' : agentLabel(s(), s().agent)}
@@ -1012,7 +1050,11 @@ export function Terminal(props: {
                 <Icon id="ui-shield" />
               </box>
               <text fg={theme().dim}>
-                {s().mode === 'ask' ? t('Solo chat', 'Chat only') : t('Pedir permiso', 'Ask first')}
+                {s().mode === 'ask'
+                  ? t('Solo chat', 'Chat only')
+                  : s().mode === 'plan'
+                    ? t('Solo lectura', 'Read only')
+                    : t('Pedir permiso', 'Ask first')}
               </text>
             </box>
           </box>
@@ -1049,24 +1091,34 @@ export function Terminal(props: {
                     title={t('Tareas', 'Tasks')}
                     count={tasks().filter((x) => x.status === 'done').length + '/' + tasks().length}
                   />
-                  <For each={tasks().map((task) => ({ ...task }))}>
-                    {(task) => (
-                      <text fg={theme().fg}>
-                        <span style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}>
-                          {{ done: '✓', running: '◉', failed: '×' }[task.status] + '  '}
-                        </span>
-                        {task.name}
-                      </text>
-                    )}
-                  </For>
+                  <Show when={tasks().length > 0}>
+                    <scrollbox height={Math.min(5, tasks().length)} scrollX={false} flexShrink={0}>
+                      <For each={tasks().map((task) => ({ ...task }))}>
+                        {(task) => (
+                          <text fg={theme().fg}>
+                            <span
+                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                            >
+                              {{ done: '✓', running: '◉', failed: '×' }[task.status] + '  '}
+                            </span>
+                            {taskName(task)}
+                          </text>
+                        )}
+                      </For>
+                    </scrollbox>
+                  </Show>
                   <Group title={t('Cambios', 'Changes')} count={String(s().changes.length)} />
-                  <For each={s().changes}>
-                    {(f) => (
-                      <text fg={theme().fg} onMouseDown={() => open('diff')}>
-                        {f.file + '  +' + f.additions + ' −' + f.deletions}
-                      </text>
-                    )}
-                  </For>
+                  <Show when={s().changes.length > 0}>
+                    <scrollbox height={Math.min(4, s().changes.length)} scrollX={false} flexShrink={0}>
+                      <For each={s().changes}>
+                        {(f) => (
+                          <text fg={theme().fg} onMouseDown={() => open('diff')}>
+                            {f.file + '  +' + f.additions + ' −' + f.deletions}
+                          </text>
+                        )}
+                      </For>
+                    </scrollbox>
+                  </Show>
                   <Group
                     title="MCP"
                     count={
@@ -1075,27 +1127,48 @@ export function Terminal(props: {
                       s().services.length
                     }
                   />
-                  <For each={s().services.slice(0, 6)}>
-                    {(m) => (
-                      <text fg={theme().fg} onMouseDown={() => open('mcp')}>
-                        <span style={{ fg: m.status === 'connected' ? theme().plus : theme().dim }}>
-                          ●{' '}
-                        </span>
-                        {m.name + '  ' + statusLabel(s(), m.status)}
-                      </text>
-                    )}
-                  </For>
+                  <Show when={s().services.length > 0}>
+                    <scrollbox height={Math.min(4, s().services.length)} scrollX={false} flexShrink={0}>
+                      <For each={s().services}>
+                        {(m) => (
+                          <text fg={theme().fg} onMouseDown={() => open('mcp')}>
+                            <span style={{ fg: m.status === 'connected' ? theme().plus : theme().dim }}>
+                              ●{' '}
+                            </span>
+                            {m.name +
+                              '  ' +
+                              (tasks().some(
+                                (task) => task.server === m.name && waitingForApproval(s(), task),
+                              )
+                                ? t('Pendiente', 'Pending')
+                                : tasks().some(
+                                      (task) => task.server === m.name && task.status === 'running',
+                                    )
+                                  ? t('En uso', 'In use')
+                                  : statusLabel(s(), m.status))}
+                          </text>
+                        )}
+                      </For>
+                    </scrollbox>
+                  </Show>
                   <text fg={theme().green} onMouseDown={() => open('mcp')}>
                     {t('Gestionar MCP →', 'Manage MCP →')}
                   </text>
                   <Group title={t('Habilidades', 'Skills')} count={String(s().skills.length)} />
-                  <For each={s().skills}>
-                    {(sk) => (
-                      <text fg={theme().link} onMouseDown={() => input.insertText('/' + sk.name + ' ')}>
-                        {'/' + sk.name}
-                      </text>
-                    )}
-                  </For>
+                  <Show when={s().skills.length > 0}>
+                    <scrollbox height={Math.min(5, s().skills.length)} scrollX={false} flexShrink={0}>
+                      <For each={s().skills}>
+                        {(sk) => (
+                          <text
+                            fg={theme().link}
+                            onMouseDown={() => input.insertText('/' + sk.name + ' ')}
+                          >
+                            {'/' + sk.name}
+                          </text>
+                        )}
+                      </For>
+                    </scrollbox>
+                  </Show>
                 </box>
               </scrollbox>
               <box
@@ -1117,7 +1190,7 @@ export function Terminal(props: {
               </box>
               <scrollbox
                 scrollX={false}
-                height={Math.max(4, Math.min(15, Math.floor(height() * 0.26)))}
+                height={Math.max(4, Math.floor(height() * 0.31))}
                 flexShrink={0}
               >
                 <For each={grouped(s().sessions)}>
@@ -1180,6 +1253,13 @@ export function Terminal(props: {
             </box>
           </Show>
         </box>
+        <Show when={s().path}>
+          <box flexDirection="row" flexShrink={0} backgroundColor={theme().side} paddingX={1}>
+            <text fg={theme().dim} wrapMode="char" onMouseDown={() => open('repos')}>
+              {s().path}
+            </text>
+          </box>
+        </Show>
         <Show when={view()}>
           <box
             position="absolute"

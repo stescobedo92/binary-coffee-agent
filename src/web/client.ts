@@ -5,7 +5,7 @@ import { localizedView } from '../engines/demo'
 import { lines, splitRows, type SplitLine } from '../ui/diff'
 import { connect } from './transport'
 import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from '../core/workspace'
-import type { Change, Model } from '../core/engine'
+import type { Change, Model, Task } from '../core/engine'
 import {
   activity,
   agentLabel,
@@ -18,7 +18,11 @@ import {
   initialChoice,
   isMenu,
   nextMode,
-  modeName,
+  taskName,
+  taskTime,
+  turnParts,
+  taskStatus,
+  waitingForApproval,
   percent,
   short,
   parse,
@@ -246,7 +250,7 @@ function translate() {
 }
 
 const rawViews = new Set<string>()
-const openActivities = new Set<string>()
+const openActivities = new Map<string, boolean>()
 let noticeTimer: ReturnType<typeof setTimeout>
 function notify(text: string, ok: boolean) {
   const notice = el('notice')
@@ -264,35 +268,43 @@ function actionIcon(id: string, label: string) {
   b.setAttribute('aria-label', label)
   return b
 }
+async function copyText(source: string) {
+  try {
+    const bridge = (window as Window & { copyCoffee?: (text: string) => Promise<boolean> }).copyCoffee
+    if (bridge) {
+      if (!(await bridge(source))) throw Error('Clipboard')
+    } else await navigator.clipboard.writeText(source)
+    notify(t('Copiado al portapapeles', 'Copied to clipboard'), true)
+    return true
+  } catch {
+    notify(
+      t(
+        'No se pudo copiar. Revisa el permiso del portapapeles.',
+        'Could not copy. Check clipboard access.',
+      ),
+      false,
+    )
+    return false
+  }
+}
+el('projectPath').onclick = () => {
+  if (state.path) void copyText(state.path)
+}
 function actions(key: string, source: string, label: string, rerender: () => void) {
   const raw = rawViews.has(key)
   const copy = actionIcon('copy', label)
   copy.onclick = async () => {
     if (copy.disabled) return
     copy.disabled = true
-    try {
-      const bridge = (window as Window & { copyCoffee?: (text: string) => Promise<boolean> }).copyCoffee
-      if (bridge) {
-        if (!(await bridge(source))) throw Error('Clipboard')
-      } else await navigator.clipboard.writeText(source)
-      notify(t('Copiado al portapapeles', 'Copied to clipboard'), true)
+    if (await copyText(source)) {
       copy.replaceChildren(symbolIcon('check'))
       copy.classList.add('accent')
       setTimeout(() => {
         copy.replaceChildren(symbolIcon('copy'))
         copy.classList.remove('accent')
       }, 1400)
-    } catch {
-      notify(
-        t(
-          'No se pudo copiar. Revisa el permiso del portapapeles.',
-          'Could not copy. Check clipboard access.',
-        ),
-        false,
-      )
-    } finally {
-      copy.disabled = false
     }
+    copy.disabled = false
   }
   const toggle = actionIcon(
     raw ? 'preview' : 'markdown',
@@ -523,6 +535,32 @@ function renderMarkdown(blocks: Block[], key: string) {
   return result
 }
 
+function activityRows(tasks: Task[], key: string) {
+  const summary = node('summary', '', t('Actividad', 'Activity') + ' · ' + tasks.length)
+  const group = node('details', 'event', summary)
+  group.open =
+    openActivities.get(key) ??
+    (state.engine !== 'Demo' || tasks.some((task) => task.status === 'running'))
+  group.ontoggle = () => {
+    if (group.isConnected) openActivities.set(key, group.open)
+  }
+  for (const task of tasks) {
+    const waiting = waitingForApproval(state, task)
+    const marker = span(
+      'step-mark ' + (waiting ? 'waiting' : task.status),
+      waiting ? '!' : { running: '◌', done: '✓', failed: '×' }[task.status],
+    )
+    const label = span('step-name', taskName(task))
+    const time = span('step-time', taskTime(task))
+    if (task.status === 'running' && task.startedAt) time.dataset.started = String(task.startedAt)
+    const row = node('div', 'step ' + (waiting ? 'waiting' : task.status), marker, label)
+    if (task.detail) row.append(span('step-details', task.detail))
+    row.append(span('step-state', taskStatus(state, task)), time)
+    group.append(row)
+  }
+  return group
+}
+
 function transcript(autoscroll = true) {
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   const wasWaiting = log.querySelector('.decision') !== null
@@ -574,33 +612,40 @@ function transcript(autoscroll = true) {
       prompt.append(part.startsWith('@') ? span('link', part) : part)
     const key = state.active + '/' + turnIndex
     const reply = node('div', 'reply')
-    const text = turn.text || (turn.interrupted ? t('Interrumpido', 'Interrupted') : '…')
-    reply.append(rawViews.has(key) ? node('pre', 'raw', text) : renderMarkdown(markdown(text), key))
-    if (turn.text && turn.interrupted)
-      reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
-    if (turn.tasks.length) {
-      const tasks = node(
-        'details',
-        'event',
-        node('summary', '', t('Actividad', 'Activity') + ' · ' + turn.tasks.length),
-      )
-      tasks.open = openActivities.has(key)
-      tasks.ontoggle = () => {
-        if (!tasks.isConnected) return
-        if (tasks.open) openActivities.add(key)
-        else openActivities.delete(key)
+    if (rawViews.has(key)) reply.append(node('pre', 'raw', turn.text))
+    else {
+      for (const [i, part] of turnParts(turn).entries()) {
+        const partKey = key + '/part/' + i
+        reply.append(
+          typeof part === 'string'
+            ? renderMarkdown(markdown(part), partKey)
+            : activityRows(part, partKey),
+        )
       }
-      for (const task of turn.tasks)
-        tasks.append(node('div', 'muted', task.name + ' · ' + statusLabel(state, task.status)))
-      reply.append(tasks)
+      if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
     }
+    if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
     if (turn === state.history.at(-1)) {
       const ask = state.permissions[0]
       const changes = ask?.files?.length ? ask.files : state.changes
       for (const f of changes) reply.append(patch(f))
       if (ask) {
+        const tool = turn.tasks.find(
+          (task) =>
+            task.server &&
+            waitingForApproval(state, task) &&
+            (task.id === ask.taskID || task.name === ask.action),
+        )
+        const details = tool
+          ? [
+              t('Permitir una llamada a ', 'Allow one call to ') + taskName(tool) + '?',
+              ask.details !== '*' ? ask.details : '',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : [ask.action, ask.details].filter(Boolean).join(' · ')
         reply.append(
-          node('div', 'details', ask.action + ' · ' + ask.details),
+          node('div', 'details', details),
           node(
             'div',
             'decision',
@@ -863,39 +908,75 @@ function symbolIcon(id: string) {
   svg.append(use)
   return svg
 }
+let lastSidebar = ''
 function sidebar() {
   const info = el('overview')
-  const group = (title: string, count: string, items: Child[], color = 'muted') =>
-    node('section', 'group', node('h2', 'flex', title, space(), span(color, count)), ...items)
   const used = percent(state)
   const tasks = state.history.at(-1)?.tasks ?? []
   const changes = state.permissions[0]?.files?.length ? state.permissions[0].files : state.changes
+  const key = JSON.stringify([
+    state.active,
+    state.lang,
+    state.model?.context,
+    state.tokens,
+    tasks,
+    state.permissions.map((p) => p.id),
+    changes.map((f) => [f.file, f.additions, f.deletions]),
+    state.services,
+    state.skills,
+  ])
+  if (lastSidebar === key) return
+  lastSidebar = key
   const offset = info.scrollTop
+  const previous = new Map(
+    Array.from(info.querySelectorAll<HTMLElement>('.panel-list'), (list) => [list.id, list.scrollTop]),
+  )
+  const group = (id: string, title: string, count: string, items: Child[], more?: Child) => {
+    const section = node(
+      'section',
+      'group',
+      node('h2', 'flex', title, space(), span(id === 'context' ? 'accent' : 'muted', count)),
+    )
+    section.id = 'panel-' + id
+    if (items.length) {
+      const list = node('div', id === 'context' ? '' : 'panel-list', ...items)
+      list.id = id + 'List'
+      list.setAttribute('aria-label', title)
+      section.append(list)
+    }
+    if (more) section.append(more)
+    return section
+  }
   const total = state.services.length
   const active = state.services.filter((m) => m.status === 'connected').length
-  const visible = Math.min(Math.max(active, 3), 6)
+  const pending = new Set(
+    tasks.filter((task) => waitingForApproval(state, task)).map((task) => task.server),
+  )
+  const running = new Set(
+    tasks
+      .filter((task) => task.status === 'running' && !waitingForApproval(state, task))
+      .map((task) => task.server),
+  )
+  const priority = (name: string) => (running.has(name) ? 2 : pending.has(name) ? 1 : 0)
+  const services = [...state.services].sort((a, b) => priority(b.name) - priority(a.name))
   info.replaceChildren(
+    group('context', t('Contexto', 'Context'), used + '%', [
+      node(
+        'div',
+        'bar',
+        ...Array.from({ length: 32 }, (_, i) => node('i', i < Math.round(used * 0.32) ? 'on' : '')),
+      ),
+      node(
+        'div',
+        'muted',
+        short(state.tokens) +
+          ' / ' +
+          (state.model?.context ? short(state.model.context) : '—') +
+          ' tokens',
+      ),
+    ]),
     group(
-      t('Contexto', 'Context'),
-      used + '%',
-      [
-        node(
-          'div',
-          'bar',
-          ...Array.from({ length: 32 }, (_, i) => node('i', i < Math.round(used * 0.32) ? 'on' : '')),
-        ),
-        node(
-          'div',
-          'muted',
-          short(state.tokens) +
-            ' / ' +
-            (state.model?.context ? short(state.model.context) : '—') +
-            ' tokens',
-        ),
-      ],
-      'accent',
-    ),
-    group(
+      'tasks',
       t('Tareas', 'Tasks'),
       tasks.filter((k) => k.status === 'done').length + '/' + tasks.length,
       tasks.map((task) =>
@@ -904,13 +985,16 @@ function sidebar() {
           'task',
           span(
             task.status === 'failed' ? 'neg' : 'accent',
-            { running: '◉', failed: '×', done: '✓' }[task.status],
+            waitingForApproval(state, task)
+              ? '!'
+              : { running: '◉', failed: '×', done: '✓' }[task.status],
           ),
-          span(task.status === 'running' ? 'strong' : 'muted', task.name),
+          span(task.status === 'running' ? 'strong' : 'muted', taskName(task)),
         ),
       ),
     ),
     group(
+      'changes',
       t('Cambios', 'Changes'),
       String(changes.length),
       changes.map((f) => {
@@ -927,29 +1011,49 @@ function sidebar() {
         return link
       }),
     ),
-    group('MCP', active + '/' + total, [
-      ...state.services
-        .slice(0, visible)
-        .map((m) =>
-          button(
-            'mcp',
-            'service',
-            span(m.status === 'connected' ? 'pos' : m.status === 'failed' ? 'neg' : 'quiet', '●'),
-            span('name', m.name),
-            space(),
-            node('small', '', statusLabel(state, m.status)),
+    group(
+      'mcp',
+      'MCP',
+      active + '/' + total,
+      services.map((m) => {
+        const using = running.has(m.name)
+        return button(
+          'mcp',
+          'service' + (using ? ' in-use' : pending.has(m.name) ? ' waiting' : ''),
+          span(
+            using
+              ? 'accent'
+              : m.status === 'connected'
+                ? 'pos'
+                : m.status === 'failed'
+                  ? 'neg'
+                  : 'quiet',
+            using ? '◉' : '●',
           ),
-        ),
+          span('name', m.name),
+          space(),
+          node(
+            'small',
+            '',
+            using
+              ? t('En uso', 'In use')
+              : pending.has(m.name)
+                ? t('Pendiente', 'Pending')
+                : statusLabel(state, m.status),
+          ),
+        )
+      }),
       button(
         'mcp',
         'accent',
-        total > visible
-          ? t('Ver los ', 'View all ') + total + ' MCP →'
-          : t('Gestionar MCP →', 'Manage MCP →'),
+        total > 3 ? t('Ver los ', 'View all ') + total + ' MCP →' : t('Gestionar MCP →', 'Manage MCP →'),
       ),
-    ]),
-    group(t('Habilidades', 'Skills'), String(state.skills.length), [
-      ...state.skills.slice(0, 5).map((sk) => {
+    ),
+    group(
+      'skills',
+      t('Habilidades', 'Skills'),
+      String(state.skills.length),
+      state.skills.map((sk) => {
         const b = button(
           'skill',
           '',
@@ -961,18 +1065,19 @@ function sidebar() {
         b.title = sk.description
         return b
       }),
-      ...(state.skills.length > 5
-        ? [
-            button(
-              'skills',
-              'accent',
-              t('Ver las ', 'View all ') + state.skills.length + t(' habilidades →', ' skills →'),
-            ),
-          ]
-        : []),
-    ]),
+      state.skills.length > 5
+        ? button(
+            'skills',
+            'accent',
+            t('Ver las ', 'View all ') + state.skills.length + t(' habilidades →', ' skills →'),
+          )
+        : undefined,
+    ),
   )
   info.scrollTop = offset
+  for (const list of info.querySelectorAll<HTMLElement>('.panel-list')) {
+    list.scrollTop = previous.get(list.id) ?? 0
+  }
 }
 
 let clock: ReturnType<typeof setInterval> | undefined
@@ -983,6 +1088,9 @@ function progress() {
     clearInterval(clock)
     clock = undefined
     return
+  }
+  for (const time of log.querySelectorAll<HTMLElement>('[data-started]')) {
+    time.textContent = duration(Date.now() - Number(time.dataset.started))
   }
   const { label, info } = activity(state)
   const phase = el('phase')
@@ -995,9 +1103,17 @@ function draw() {
   translate()
   progress()
   navigation()
-  el('workspace').textContent = state.workspace
-  el('branchName').textContent = state.branch
-  el('branchName').parentElement!.hidden = !state.branch
+  const repos = state.repositories ?? []
+  const primary = repos[0]
+  el('workspace').textContent = primary?.name ?? state.workspace
+  el('branchName').textContent = state.branch || primary?.branch || t('Sin Git', 'No Git')
+  el('repoCount').textContent = repos.length > 1 ? '+' + (repos.length - 1) : ''
+  el('project').title =
+    repos.map((repo) => repo.name + ' · ' + repo.branch).join('\n') || state.workspace
+  const path = el<HTMLButtonElement>('projectPath')
+  path.querySelector('span')!.textContent = state.path ?? state.workspace
+  path.title += ' · ' + (state.path ?? state.workspace)
+  path.disabled = !state.path
   el('engine').textContent = state.engine
   el('status').textContent =
     state.engine === 'Demo'
@@ -1012,14 +1128,21 @@ function draw() {
       t('Datos simulados · ', 'Simulated data · '),
       button('connect', 'link', t('Conectar mi cuenta', 'Connect my account')),
     )
-  el('mode').textContent = modeName(state.mode, state.lang)
+  for (const control of shell.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+    control.setAttribute('aria-pressed', String(control.dataset.mode === state.mode))
+    control.disabled = state.busy
+  }
   el('agent').textContent = state.mode === 'plan' ? 'Plan' : agentLabel(state, state.agent)
   el('modelName').replaceChildren(
     ...(state.model ? [icon(state.model.icon), state.model.id] : [t('Elegir modelo', 'Select model')]),
   )
   el('billing').textContent = accountLabel(state)
   el('perms').textContent =
-    state.mode === 'ask' ? t('Solo chat', 'Chat only') : t('Pedir permiso', 'Ask first')
+    state.mode === 'ask'
+      ? t('Solo chat', 'Chat only')
+      : state.mode === 'plan'
+        ? t('Solo lectura', 'Read only')
+        : t('Pedir permiso', 'Ask first')
   input.disabled = state.busy || state.loading
   if (state.busy) input.placeholder = t('Esc para cancelar', 'Esc to cancel')
   transcript()
@@ -1129,6 +1252,7 @@ function choose(item: Choice | undefined) {
     return
   }
   if (!item.command || !isMenu(item.command)) dialog.close()
+  if (item.copyPath) return void copyText(item.copyPath)
   if (item.command) return command(item.command)
   if (item.action) void sync(item.action)
   if (item.insert) insert(item.insert)
@@ -1154,6 +1278,12 @@ async function submit() {
     command(result)
     return
   }
+  if (result.type === 'mode') {
+    input.value = ''
+    await saveDraft()
+    await sync(result)
+    return
+  }
   if (!state.model) return command('models')
   if (!state.agent || input.value.length > 64000) return
   const before = state.history.length
@@ -1168,7 +1298,7 @@ function command(key: string, file?: string) {
   if (!state) return
   if (key === 'sessions') return toggleBoard(!boardOpen())
   if (isMenu(key)) {
-    if (state.busy && key !== 'sessions' && key !== 'commands') return
+    if (state.busy && !['sessions', 'commands', 'repos'].includes(key)) return
     current = key
     query.value = ''
     if (!dialog.open) dialog.showModal()
@@ -1224,9 +1354,12 @@ function command(key: string, file?: string) {
   }
 }
 document.addEventListener('click', (ev) => {
-  const b = (ev.target as Element).closest<HTMLElement>('[data-action],[data-lang]')
+  const b = (ev.target as Element).closest<HTMLElement>('[data-action],[data-lang],[data-mode]')
   if (!b) return
-  if (b.dataset.lang) void sync({ type: 'lang', value: b.dataset.lang })
+  if (b.dataset.mode) {
+    void sync({ type: 'mode', value: b.dataset.mode })
+    input.focus({ preventScroll: true })
+  } else if (b.dataset.lang) void sync({ type: 'lang', value: b.dataset.lang })
   else if (b.dataset.id && (b.dataset.action === 'select' || b.dataset.action === 'close')) {
     if (b.dataset.action === 'select') {
       if (boardOpen()) toggleBoard(false)

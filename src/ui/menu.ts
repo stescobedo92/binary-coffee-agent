@@ -1,14 +1,12 @@
 import { identity } from '../core/identity'
-import { keyOf, type Agent, type Language, type Mode } from '../core/engine'
-import { hasChatGPT, type State } from '../core/session'
+import { keyOf, type Agent, type Language, type Mode, type Task } from '../core/engine'
+import { hasChatGPT, type State, type Turn } from '../core/session'
 import { title, type TabAction, type Tabs } from '../core/workspace'
 import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
 
 export const modes: Mode[] = ['ask', 'plan', 'agent']
 export const modeName = (mode: Mode, lang: Language) =>
-  ({ ask: lang === 'es' ? 'Consulta' : 'Ask', plan: 'Plan', agent: lang === 'es' ? 'Agente' : 'Agent' })[
-    mode
-  ]
+  ({ ask: 'Chat', plan: 'Plan', agent: lang === 'es' ? 'Agente' : 'Agent' })[mode]
 export const nextMode = (mode: Mode): TabAction => ({
   type: 'mode',
   value: modes[(modes.indexOf(mode) + 1) % 3]!,
@@ -49,6 +47,50 @@ export function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
 }
+export function taskName(task: Task) {
+  if (!task.server) return task.name
+  const name = task.name
+    .replace(/^mcp__/, '')
+    .slice(task.server.length)
+    .replace(/^_+/, '')
+  return 'MCP · ' + task.server + ' / ' + (name || task.name)
+}
+export function waitingForApproval(s: State, task: Task) {
+  return (
+    task.status === 'running' &&
+    s.permissions.some((request) =>
+      request.taskID ? task.id === request.taskID : request.action === task.name,
+    )
+  )
+}
+export function taskStatus(s: State, task: Task) {
+  return waitingForApproval(s, task)
+    ? tr(s)('Esperando permiso', 'Waiting for approval')
+    : statusLabel(s, task.status)
+}
+export function taskTime(task: Task, now = Date.now()) {
+  const elapsed =
+    task.elapsedMs ?? (task.status === 'running' && task.startedAt ? now - task.startedAt : undefined)
+  if (elapsed === undefined) return ''
+  return elapsed < 10000 ? (Math.max(0, elapsed) / 1000).toFixed(1) + 's' : duration(elapsed)
+}
+
+// Offsets keep the original Markdown intact for copying. A run of tools
+// between two assistant messages becomes a single foldable activity group.
+export function turnParts(turn: Turn) {
+  const parts: (string | Task[])[] = []
+  let cursor = 0
+  for (const task of turn.tasks) {
+    const offset = Math.max(cursor, Math.min(task.offset ?? turn.text.length, turn.text.length))
+    if (offset > cursor) parts.push(turn.text.slice(cursor, offset))
+    const last = parts.at(-1)
+    if (Array.isArray(last)) last.push(task)
+    else parts.push([task])
+    cursor = offset
+  }
+  if (cursor < turn.text.length) parts.push(turn.text.slice(cursor))
+  return parts
+}
 export function activity(s: State, now = Date.now()) {
   const t = tr(s)
   const turn = s.history.at(-1)
@@ -64,7 +106,7 @@ export function activity(s: State, now = Date.now()) {
           ? t('Escribiendo', 'Writing')
           : t('Preparando', 'Brewing')
   const info = [
-    running?.name,
+    running && taskName(running),
     tasks.length ? tasks.filter((x) => x.status !== 'running').length + '/' + tasks.length : '',
     duration(now - (s.startedAt ?? now)),
     turn?.outputTokens ? '↓ ' + short(turn.outputTokens) + ' tokens' : '',
@@ -95,6 +137,7 @@ const menus = [
   'files',
   'permissions',
   'sessions',
+  'repos',
 ] as const
 export type Menu = (typeof menus)[number]
 export const isMenu = (key: string): key is Menu => menus.some((name) => name === key)
@@ -107,12 +150,14 @@ export interface Choice {
   command?: string
   action?: TabAction
   insert?: string
+  copyPath?: string
 }
 
 export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = []) {
   const t = tr(s)
   const titles = {
     sessions: t('Sesiones', 'Sessions'),
+    repos: t('Repositorios y ramas', 'Repositories and branches'),
     commands: t('Comandos', 'Commands'),
     models: t('Modelos', 'Models'),
     agents: t('Agentes', 'Agents'),
@@ -134,7 +179,8 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [])
         sessions: titles.sessions,
         close: t('Cerrar pestaña', 'Close tab'),
         agents: t('Perfiles del agente', 'Agent profiles'),
-        mode: t('Consulta, Plan o Agente', 'Ask, Plan or Agent'),
+        mode: t('Chat, Plan o Agente', 'Chat, Plan or Agent'),
+        repos: titles.repos,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -145,6 +191,21 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [])
         panel: t('Panel de sesión', 'Session panel'),
       }))
         choices.push({ name: '/' + key, note: description, command: key })
+      for (const mode of modes)
+        choices.push({
+          name: '/' + (mode === 'ask' ? 'chat' : mode),
+          note: titles.mode + ' · ' + modeName(mode, s.lang),
+          action: { type: 'mode', value: mode },
+        })
+      break
+    case 'repos':
+      hint = t('Selecciona un repositorio para copiar su ruta.', 'Select a repository to copy its path.')
+      for (const repo of s.repositories ?? [])
+        choices.push({ name: repo.name + '  ·  ' + repo.branch, note: repo.path, copyPath: repo.path })
+      if (!choices.length) {
+        hint = t('No se encontró Git en esta carpeta.', 'No Git repository in this folder.')
+        if (s.path) choices.push({ name: s.workspace, note: s.path, copyPath: s.path })
+      }
       break
     case 'sessions':
       for (const entry of s.sessions ?? [])
@@ -351,7 +412,7 @@ export function filter(choices: Choice[], query: string) {
   const q = query.trim().toLowerCase()
   const matches = choices.filter((c) => (c.name + ' ' + (c.note ?? '')).toLowerCase().includes(q))
   // A typed slash command takes precedence over a match in another description.
-  const exact = matches.findIndex((item) => item.command === q)
+  const exact = matches.findIndex((item) => item.command === q || item.name === '/' + q)
   if (exact > 0) matches.unshift(...matches.splice(exact, 1))
   return matches
 }
@@ -377,6 +438,8 @@ export function initialChoice(s: State, view: Menu, choices: Choice[]) {
 
 export function parse(s: State, raw: string): TabAction | string {
   const text = raw.trim()
+  if (text === '/chat' || text === '/agent' || text === '/plan')
+    return { type: 'mode', value: text === '/chat' ? 'ask' : text.slice(1) }
   if (text.startsWith('/')) {
     const name = text.slice(1).split(/\s+/)[0]!
     if (menu(s, 'commands').choices.some((c) => c.command === name)) return name

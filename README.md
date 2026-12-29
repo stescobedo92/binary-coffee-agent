@@ -13,7 +13,7 @@ npm ci
 
 El lanzador local evita conflictos con otros comandos llamados `bncf`. También puedes ejecutar `npm start` o `npm start -- --demo`. Sobre Node 24, npm puede avisar que OpenTUI pide Node 26.4 para ejecutarse en Node. Este proyecto ejecuta la interfaz con Bun 1.5.0. El lanzador de Node también controla la vista gráfica cuando está disponible.
 
-Al ejecutar `bncf` o `.\bncf.cmd` la interfaz llena la pestaña actual. La barra de Windows Terminal y las demás pestañas permanecen visibles. Al salir con Ctrl+C recuperas la consola anterior. Windows Terminal controla el margen exterior de la cuadrícula. Si quieres abrir una ventana gráfica independiente utiliza `--fullscreen`.
+Al ejecutar `bncf` o `.\bncf.cmd` en Windows Terminal, Binary Coffee abre su propia pestaña en la ventana activa para aprovechar el área de trabajo. Conserva la consola de origen y las demás pestañas. Para usar la pestaña y el perfil actuales, elige `--inline`. En otras terminales interactivas, BNCF usa la pantalla alternativa. Ctrl+C cierra la interfaz cuando está en reposo. `--fullscreen` abre una ventana gráfica independiente.
 
 El idioma inicial es inglés. Cambia con **ES / EN**, Ctrl+L o `--lang es`. La preferencia se guarda por proyecto. Los cambios se aplican a la interfaz y a las siguientes respuestas del agente. Los mensajes reales ya guardados conservan su contenido original. La demo incluye las dos versiones de sus ejemplos.
 
@@ -21,14 +21,14 @@ Para conectar tu cuenta, pulsa **Conectar cuenta** o abre `/connect`. Sin modelo
 
 Para ChatGPT elige **OpenAI → Iniciar sesión con ChatGPT** con un clic o con Enter. Se abre el navegador predeterminado para autorizar el acceso. Si el navegador no aparece, pulsa Enter para reintentar o usa **Ver enlace de autorización**. Mantén el enlace privado. El modo `--web` permite abrir el enlace desde la propia página. Para una clave API selecciona el proveedor y **Clave API**.
 
-Cuando se inicia desde Windows sin una terminal interactiva, el lanzador puede abrir una ventana maximizada con el perfil **Binary Coffee**. Ese perfil se registra en `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Binary Coffee\bncf.json` y utiliza celdas de 8 × 18 píxeles. El perfil predeterminado se conserva. Usa `--inline` para exigir una terminal existente.
+Cuando se inicia desde Windows sin una terminal interactiva, el lanzador puede abrir una ventana maximizada con el perfil **Binary Coffee**. Ese perfil se registra en `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Binary Coffee\bncf.json` y utiliza celdas de 8 × 20 píxeles, sin relleno ni barra de desplazamiento del host. El perfil predeterminado y las preferencias globales se conservan. El área de la terminal se mide en celdas completas. El sistema controla las fracciones de celda que puedan quedar en el borde al cambiar el tamaño de la ventana.
 
 La vista gráfica dentro de la terminal comparte el diseño de la vista web. Necesita una terminal que informe su resolución en píxeles y admita Sixel o Kitty, y una instalación de Edge o Chrome. El lanzador usa un contexto de navegador aislado y transmite los fotogramas a OpenTUI. El escalado, los colores disponibles y el soporte de imágenes dependen de la terminal. Usa F2 para pasar a texto o `--native` para arrancar directamente en texto. Para abrir el diseño en tu navegador, ejecuta `.\bncf.cmd --web` y abre la URL que imprime.
 
 | Comando | Uso |
 | --- | --- |
 | `.\bncf.cmd --fullscreen` | Abrir la ventana a pantalla completa. Si falta el navegador, se intenta abrir la terminal interactiva |
-| `.\bncf.cmd --terminal` | Ocupar la pestaña actual de la terminal, opción predeterminada |
+| `.\bncf.cmd --terminal` | Usar la terminal con el perfil de Binary Coffee cuando está disponible (opción predeterminada) |
 | `.\bncf.cmd --inline` | Mantener la pestaña y el perfil de terminal actuales |
 | `.\bncf.cmd login chatgpt` | Iniciar la autorización en el navegador desde la consola |
 | `.\bncf.cmd --demo` | Abrir un ejemplo simulado. Para salir de la demo, pulsa **Conectar mi cuenta → Usar OpenCode** |
@@ -38,10 +38,19 @@ La vista gráfica dentro de la terminal comparte el diseño de la vista web. Nec
 | `.\bncf.cmd --cwd C:\ruta\proyecto` | Trabajar en otro directorio |
 | `.\bncf.cmd --trust-project` | Permitir la configuración de OpenCode del proyecto, incluidos sus servidores MCP |
 | `.\bncf.cmd --lang en --no-motion` | Interfaz en inglés y taza sin animación |
+| `.\bncf.cmd --mode agent` | Reabrir la sesión activa en modo Agente. También acepta `chat` y `plan` |
 | `.\bncf.cmd --model proveedor/modelo` | Elegir explícitamente una opción del catálogo |
 | `npm run preview` | Generar `dist/bncf.html`, una demo autónoma para abrir sin servidor |
 
 El servidor web escucha solo en `127.0.0.1` y genera una URL privada para cada ejecución. Mantén esa URL en tu equipo. En modo real, quien controle la interfaz podrá enviar mensajes y confirmar operaciones. Cierra el servidor con Ctrl+C.
+
+## Repositorios y actividad
+
+El encabezado muestra el repositorio y la rama actual. En un checkout sin rama muestra `HEAD` y el identificador corto del commit. Abre el encabezado o escribe `/repos` para ver el repositorio principal y los repositorios en las subcarpetas directas de la carpeta abierta. Elige una fila para copiar su ruta. El pie muestra la ruta completa desde la que se inició la sesión, incluida cualquier subcarpeta especificada con `--cwd`. En la interfaz gráfica puedes pulsarla para copiarla.
+
+Elige **Chat**, **Plan** o **Agente** antes de enviar el mensaje. Una sesión nueva sin preferencias empieza en Agente. Las sesiones restauradas conservan su modo y las pestañas nuevas heredan el de la sesión activa. `bncf --mode agent` selecciona Agente en la pestaña restaurada sin enviar ningún mensaje.
+
+**Actividad** intercala las herramientas con la respuesta, indica su duración y muestra el nombre del servidor MCP cuando corresponde. La taza muestra la fase de ejecución. «Pensando» depende de que el proveedor emita el evento correspondiente. El registro omite el contenido del razonamiento. Las herramientas pueden pedir permiso antes de ejecutarse. Las listas de tareas, cambios, MCP, skills y sesiones se desplazan de forma independiente al desbordarse.
 
 ## Sesiones y pestañas
 
@@ -66,7 +75,7 @@ La interfaz guarda el estado local en `~/.bncf/workspaces.sqlite` y OpenCode usa
 | Mostrar el panel lateral | Ctrl+B. Con menos de 78 columnas abre la lista de sesiones |
 | Abrir la paleta | Ctrl+P o `/` |
 | Cambiar el modelo o el agente | `/models` o `/agents` |
-| Cambiar entre Consulta, Plan y Agente | Shift+Tab o `/mode` |
+| Cambiar entre Chat, Plan y Agente | Shift+Tab, `/mode`, `/chat`, `/plan` o `/agent` |
 | Cambiar ES/EN o el tema | Ctrl+L, `/language` o `/theme` |
 | Insertar la ruta de un archivo seguido por Git | `@` o `/files` |
 | Autorizar una operación | Ctrl+Enter o clic en Permitir una vez |
@@ -103,7 +112,7 @@ Habilita `--trust-project` solo en repositorios de confianza. Revisa la configur
 - Define agentes principales en `.opencode/agents/<nombre>.md` con `mode: primary`. Aparecen en `/agents`.
 - Define skills en `.opencode/skills/<nombre>/SKILL.md`. Usa `/skills` para insertarlas en el editor.
 - En modo Agente, abre `/mcp` para consultar, conectar o desconectar servidores. El estado del servidor se comparte entre las pestañas del proceso. Cada uso de una herramienta requiere autorización.
-- Consulta deniega herramientas. Plan permite solicitar lecturas. Agente pide confirmación. Las reglas de OpenCode y la revisión de cambios no sustituyen el aislamiento del sistema operativo.
+- Chat deniega herramientas. Plan permite solicitar lecturas. Agente pide confirmación. Las reglas de OpenCode y la revisión de cambios no sustituyen el aislamiento del sistema operativo.
 - Los controles de edición muestran el parche que proporciona OpenCode. Los cambios de archivos se muestran cuando el motor dispone de información de diferencias. El selector de archivos ofrece hasta 5000 rutas seguidas por Git. Insertar una referencia no adjunta automáticamente contenido.
 
 ### Servidores MCP
@@ -147,6 +156,6 @@ npm run test:window
 npm audit
 ```
 
-La integración usa el SDK real de OpenCode con un proveedor de prueba en la interfaz de bucle local y una carpeta temporal. Comprueba sesiones simultáneas, cambios de modelo e idioma, aislamiento, lectura de configuración, autorización de ediciones y una llamada a un servidor MCP local de prueba por stdio. También prueba una clave ficticia y la recuperación del contexto después de reiniciar el motor. `test:ui` usa Edge en Windows o Chrome en otros sistemas y comprueba el reinicio en dos proyectos y el formulario de conexión. La prueba de interfaz pide al SDK un enlace OAuth de ChatGPT y cancela el intento antes de visitar el enlace. `test:window` abre la ventana de BNCF en Windows con un perfil temporal, comprueba las dimensiones de pantalla y simula el lanzamiento del navegador externo para probar reintentos con clic y Enter. Las pruebas unitarias simulan el consentimiento y la recepción del código. Las pruebas automáticas no consumen tu suscripción.
+La integración usa el SDK real de OpenCode con un proveedor de prueba en la interfaz de bucle local y una carpeta temporal. Comprueba sesiones simultáneas, cambios de modelo e idioma, aislamiento, lectura de configuración, autorización de ediciones y una llamada a un servidor MCP local de prueba por stdio. También prueba una clave ficticia y la recuperación del contexto después de reiniciar el motor. `npm run test:ui` usa Edge en Windows o Chrome en otros sistemas y comprueba el cambio de Chat a Agente, la aprobación y el resultado de una llamada MCP, el reinicio en dos proyectos y el formulario de conexión. La prueba de interfaz pide al SDK un enlace OAuth de ChatGPT y cancela el intento antes de visitar el enlace. `test:window` abre la ventana de BNCF en Windows con un perfil temporal, comprueba las dimensiones de pantalla y simula el lanzamiento del navegador externo para probar reintentos con clic y Enter. Las pruebas unitarias simulan el consentimiento y la recepción del código. Las pruebas automáticas no consumen tu suscripción.
 
 Al actualizar el SDK o la interfaz revisa los `overrides` de npm. Fijan versiones de dependencias indirectas para resolver avisos de la auditoría y algunas están fuera de los rangos originales de los paquetes. Repite las pruebas de la terminal y del motor antes de publicar una distribución.

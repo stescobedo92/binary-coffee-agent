@@ -14,6 +14,7 @@ import {
   type Mode,
   type Model,
   type Permission,
+  type ProjectLocation,
   type Task,
 } from './engine'
 import type { SavedSession } from './snapshot'
@@ -28,10 +29,8 @@ export interface Turn {
   outputTokens?: number
   interrupted?: boolean
 }
-export interface State extends Catalog {
+export interface State extends Catalog, ProjectLocation {
   engine: string
-  workspace: string
-  branch: string
   lang: Language
   loading: boolean
   busy: boolean
@@ -79,7 +78,7 @@ export class Session {
   private resetInProgress = false
   constructor(
     readonly engine: Engine,
-    location: { workspace: string; branch: string },
+    location: ProjectLocation,
     lang: Language = 'en',
     private preferred?: string,
     saved?: SavedSession,
@@ -215,8 +214,19 @@ export class Session {
       case 'task': {
         if (!turn) break
         const task = turn.tasks.find((t) => t.id === e.task.id)
-        if (task) task.status = e.task.status
-        else turn.tasks.push(e.task)
+        if (task) {
+          task.status = e.task.status
+          if (e.task.detail) task.detail = e.task.detail
+          if (e.task.server) task.server = e.task.server
+          if (task.status !== 'running' && task.startedAt)
+            task.elapsedMs = Math.max(0, Date.now() - task.startedAt)
+        } else {
+          turn.tasks.push({
+            ...e.task,
+            offset: turn.text.length,
+            startedAt: e.task.status === 'running' ? Date.now() : undefined,
+          })
+        }
         break
       }
       case 'permission':
@@ -257,6 +267,10 @@ export class Session {
     try {
       if (action.type === 'lang') {
         if (action.value === 'es' || action.value === 'en') s.lang = action.value
+      } else if (action.type === 'mode') {
+        if (s.busy || this.resetInProgress) return
+        if (action.value === 'agent' || action.value === 'plan' || action.value === 'ask')
+          s.mode = action.value
       } else if (action.type === 'reply') {
         if (s.permissions[0]?.id !== action.id || this.deciding.has(action.id)) return
         this.deciding.add(action.id)
@@ -301,10 +315,6 @@ export class Session {
             break
           case 'agent':
             s.agent = s.agents.find((a) => a.id === action.value) ?? s.agent
-            break
-          case 'mode':
-            if (action.value === 'agent' || action.value === 'plan' || action.value === 'ask')
-              s.mode = action.value
             break
           case 'model': {
             const model = s.models.find((m) => keyOf(m) === action.value)

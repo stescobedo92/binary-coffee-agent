@@ -11,7 +11,15 @@ const label = z.string().transform(safeText)
 const model = z
   .object({ id: label, provider: label, label, context: z.number().nonnegative(), icon: label })
   .refine((m) => allowed(m.id, m.provider))
-const task = z.object({ id: label, name: label, status: z.enum(['running', 'done', 'failed']) })
+const task = z.object({
+  id: label,
+  name: label,
+  status: z.enum(['running', 'done', 'failed']),
+  server: label.optional(),
+  detail: label.optional(),
+  elapsedMs: z.number().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+})
 const turn = z.object({
   prompt: label,
   agent: label,
