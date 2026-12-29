@@ -152,6 +152,8 @@ async function testAgent() {
 
     assert.match(await page.locator('.step-name').innerText(), /MCP · cafe \/ brew_espresso/)
     assert.match(await page.locator('.event summary').innerText(), /Actividad · 1.*bean/s)
+    await page.locator('.event summary .indicator.review').waitFor()
+    assert.equal(await page.locator('.response').last().locator('.dot').count(), 0)
     assert.equal(await page.locator('#panel-tasks .task').count(), 0)
     assert.equal(await page.locator('.response .turn-heading .identity').count(), 2)
     assert.match(await page.locator('.service.waiting').innerText(), /cafe/)
@@ -244,7 +246,8 @@ try {
   await run('panels', async (p, active, snap) => {
     const info = p.locator('#info')
     const normal = await info.boundingBox()
-    for (const id of ['context', 'tasks', 'changes', 'mcp', 'skills', 'sessions']) {
+    assert.equal(await p.locator('[data-expand=context]').count(), 0)
+    for (const id of ['tasks', 'changes', 'mcp', 'skills', 'sessions']) {
       const toggle = p.locator(id === 'sessions' ? '#boardToggle' : '[data-expand=' + id + ']')
       await toggle.click()
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
@@ -256,6 +259,14 @@ try {
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
       assert.equal((await info.boundingBox()).width, normal.width)
     }
+    assert.match(await p.locator('#effort').innerText(), /medium/)
+    await p.locator('#prompt').focus()
+    await p.keyboard.type('/effort')
+    await p.keyboard.press('Enter')
+    await p.locator('#pickerTitle', { hasText: 'Model effort' }).waitFor()
+    assert.equal(await p.locator('.choice.active .model-id').innerText(), 'medium')
+    await snap('Effort')
+    await p.keyboard.press('Escape')
     await p.locator('#effort').click()
     await p.locator('.choice', { hasText: 'high' }).click()
     await p.locator('#effort', { hasText: 'high' }).waitFor()
@@ -263,6 +274,19 @@ try {
     await p.waitForSelector('[data-mode=auto][aria-pressed=true]')
     await p.keyboard.press('Control+n')
     await active(2)
+    await p.locator('#effort', { hasText: 'high' }).waitFor()
+    const welcome = p.locator('#log .greeting .cup')
+    await welcome.locator('.brand-mark').waitFor()
+    assert.ok(
+      await welcome.evaluate((node) =>
+        node.getAnimations({ subtree: true }).some((a) => a.animationName === 'steam'),
+      ),
+    )
+    await snap('NuevaSesion')
+    await p.locator('#prompt').focus()
+    await p.keyboard.type('/effort low')
+    await p.keyboard.press('Enter')
+    await p.locator('#effort', { hasText: 'low' }).waitFor()
     await p.locator('#prompt').fill('A draft to delete')
     await p.keyboard.press('Control+n')
     await active(3)
@@ -323,11 +347,25 @@ try {
   for (const allow of [true, false]) {
     await run(
       'project-mcp',
-      async (page) => {
+      async (page, _active, snap) => {
         await page.waitForSelector('#prompt:enabled')
         const mcp = page.locator('#mcpList .service', { hasText: 'project_cafe' })
-        if (allow) await mcp.locator('.pos').waitFor()
-        else assert.equal(await mcp.count(), 0)
+        if (allow) {
+          await mcp.locator('.pos').waitFor()
+          await page.locator('#prompt').fill('/mcp')
+          await page.keyboard.press('Enter')
+          await page.locator('#pickerTitle', { hasText: 'Model Context Protocol' }).waitFor()
+          const server = page.getByRole('switch', { name: 'project_cafe', exact: true })
+          await server.waitFor()
+          assert.equal(await server.getAttribute('aria-checked'), 'true')
+          await snap('McpSwitch')
+          await server.locator('.server-switch').click()
+          await page.waitForSelector('[role=switch][aria-checked=false]:enabled')
+          assert.equal(await mcp.locator('.pos').count(), 0)
+          await page.keyboard.press('Enter')
+          await page.waitForSelector('[role=switch][aria-checked=true]:enabled')
+          await mcp.locator('.pos').waitFor()
+        } else assert.equal(await mcp.count(), 0)
       },
       false,
       allow,
@@ -337,6 +375,12 @@ try {
   await run('a', async (p, active, snap) => {
     await p.keyboard.press('Control+n')
     await active(2)
+    assert.equal(
+      await p
+        .locator('#log .greeting .cup')
+        .evaluate((node) => node.getAnimations({ subtree: true }).length),
+      0,
+    )
     await p.locator('[data-action=models]').last().click()
     await p.locator('.choice', { hasText: 'gpt-5.4' }).click()
     await p.waitForSelector('#modelName .openai')
@@ -374,11 +418,8 @@ try {
     await p.locator('#prompt').fill('/agent')
     await p.keyboard.press('Enter')
     await p.waitForSelector('[data-mode=agent][aria-pressed=true]')
-    await p.locator('[data-mode=plan]').click()
-    await p.waitForSelector('[data-mode=plan][aria-pressed=true]')
-    await p.locator('[data-mode=agent]').click()
-    await p.waitForSelector('[data-mode=agent][aria-pressed=true]')
-    console.log('PASS live Git branch, full path and Chat / Plan / Agent controls')
+    assert.equal(await p.locator('[data-mode=plan]').count(), 0)
+    console.log('PASS live Git branch, full path and Chat / Agent / Auto controls')
     assert.equal(await p.locator('[role=tab]').count(), 1)
     assert.equal(await p.locator('#prompt').inputValue(), '')
     assert.equal(await p.locator('html').getAttribute('lang'), 'en')
@@ -595,6 +636,10 @@ try {
     await login.waitFor({ state: 'hidden' })
     console.log('PASS OpenCode created a ChatGPT authorization link and cancelled the attempt')
     await p.locator('#query').fill('OpenAI')
+    const method = p.locator('.auth-switch[aria-label="OpenAI"]')
+    await method.locator('[data-kind=key]').click()
+    assert.equal(await p.locator('#credential').isVisible(), false)
+    assert.equal(await method.locator('[data-kind=key]').getAttribute('aria-pressed'), 'true')
     await p.locator('.choice', { hasText: 'Clave API' }).first().click()
     await p.waitForSelector('#credential')
     await p.locator('#credential').fill('not-a-real-api-key')
@@ -667,7 +712,9 @@ try {
       await p.locator('.settings [data-action=models]').click()
       await p.locator('#options .choice', { hasText: 'Conectar cuenta' }).click()
       await chat.waitFor()
-      await p.locator('#options .choice', { hasText: 'Clave API' }).first().click()
+      await p.keyboard.press('ArrowRight')
+      await p.locator('.auth-switch[aria-label="OpenAI"] [data-kind=key][aria-pressed=true]').waitFor()
+      await p.keyboard.press('Enter')
       const key = p.locator('#credential')
       await key.waitFor()
       assert.equal(await key.getAttribute('type'), 'password')

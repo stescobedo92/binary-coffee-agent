@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline/promises'
-import { allowed, safeText, type Language } from '../core/engine'
+import { validID, safeText, type Language } from '../core/engine'
 import { listIntegrations } from './accounts'
 import { host } from './opencode'
 import { authorizationUrl, openAuthorization } from './browser'
@@ -19,7 +19,7 @@ export async function login(directory: string, language: Language, provider?: st
   const location = { directory }
   try {
     const integrations = await listIntegrations(sdk, location, AbortSignal.timeout(5000))
-    const visible = integrations.filter((x) => allowed(x.id, x.name) && (!provider || x.id === provider))
+    const visible = integrations.filter((x) => validID(x.id) && (!provider || x.id === provider))
     if (!visible.length) throw Error(t('Proveedor no disponible', 'Provider unavailable'))
     if (!provider || !method) {
       for (const i of visible) {

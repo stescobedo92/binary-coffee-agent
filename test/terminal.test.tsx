@@ -28,6 +28,10 @@ test('render, model picker, keyboard, language and permission', async () => {
   const keyboard = ui.mockInput
   try {
     expect(await frame()).toContain('claude-sonnet-5')
+    expect(await frame()).not.toContain('✦ Binary Coffee')
+    expect(
+      (await frame()).split('\n').some((line) => line.includes('☕') && line.includes('Binary Coffee')),
+    ).toBe(true)
     keyboard.pressKey('p', { ctrl: true })
     expect(await frame()).toContain('Comandos')
     keyboard.pressEnter()
@@ -123,14 +127,19 @@ test('native panel controls, effort and session deletion work with the mouse', a
     await ui.renderOnce()
   }
   try {
-    await click('Context', '↖')
+    expect((await frame()).split('\n').find((line) => line.includes('Context '))).not.toContain('↖')
+    await click('Tasks', '↖')
     expect(await frame()).not.toContain('Sessions 2')
-    await click('Context', '↘')
+    await click('Tasks', '↘')
     expect(await frame()).toContain('Sessions 2')
     await click('/effort', 'effort')
     expect(await frame()).toContain('Model effort')
     await click('high', 'high')
     expect(app.state.effort).toBe('high')
+    await ui.mockInput.typeText('/effort low')
+    ui.mockInput.pressEnter()
+    await ui.flush()
+    expect(app.state.effort).toBe('low')
     await click('Session 1', '×')
     expect(app.state.active).toBe('2')
     expect(await frame()).toContain('Delete this session?')
@@ -257,6 +266,8 @@ test('connect in the terminal masks a pasted key and returns to models without s
     expect(app.state.auth).toBeUndefined()
     await ui.flush()
     await ui.renderOnce()
+    await clickLabel('Clave API')
+    expect(app.state.auth).toBeUndefined()
     ui.mockInput.pressEnter()
     await ui.flush()
     ui.mockInput.pressEnter()

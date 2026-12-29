@@ -89,11 +89,7 @@ export async function showHelp(directory: string, lang: Language, motion: boolea
       row('-h, --help', 'Mostrar esta ayuda', 'Show this help'),
       row('-v, --version', 'Mostrar la versión', 'Print version'),
       section('Agente y permisos', 'Agent and permissions'),
-      row(
-        '--mode MODE',
-        'agent (predeterminado), chat, plan, auto',
-        'agent (default), chat, plan, auto',
-      ),
+      row('--mode MODE', 'agent (predeterminado), chat, auto', 'agent (default), chat, auto'),
       row(
         '--auto',
         'Automatizar tareas, lecturas y ediciones locales',

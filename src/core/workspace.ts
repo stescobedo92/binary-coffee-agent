@@ -232,6 +232,7 @@ export class Workspace {
       this.launchMode,
     )
     next.state.agent = previous.agent
+    next.state.effort = previous.effort
     return this.add(next)
   }
 

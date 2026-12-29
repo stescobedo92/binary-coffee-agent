@@ -5,7 +5,7 @@ import { Session } from '../src/core/session'
 import { Workspace } from '../src/core/workspace'
 import { authorizationUrl } from '../src/engines/browser'
 import { DemoEngine, demoModel } from '../src/engines/demo'
-import { accountLabel, menu } from '../src/ui/menu'
+import { accountLabel, menu, authOptions, nextMethod } from '../src/ui/menu'
 
 const chat: Connection = {
   id: 'openai/chatgpt-token-sharing',
@@ -55,6 +55,37 @@ test('the subscription selects a model regardless of discovery order, without se
       }
       await app.close()
     }
+  }
+})
+
+test('one row per provider, arrow keys select billing type, alternate methods stay available', async () => {
+  const legacy = { ...chat, id: 'openai/browser', method: 'Browser (legacy)', active: false }
+  const api = { ...key, id: 'google/key', name: 'Google', provider: 'google' }
+  const engine = Object.assign(new Catalog([legacy, key, chat, api], true), {
+    name: 'OpenCode' as string,
+  })
+  const app = new Session(engine, location)
+  try {
+    await app.start()
+    const methods = new Map<string, string>()
+    const options = () => menu(app.state, 'connect', [], undefined, methods).choices
+    const row = () => options().find((c) => c.name === 'OpenAI')!
+    expect(options().filter((c) => c.name === 'OpenAI')).toHaveLength(1)
+    expect(
+      authOptions(
+        app.state,
+        options().find((c) => c.name === 'Google')!,
+      ),
+    ).toHaveLength(0)
+    expect(row().action).toEqual({ type: 'auth', id: chat.id })
+    expect(nextMethod(row(), 1)).toEqual(key)
+    expect(authOptions(app.state, row()).find((option) => option.alternate)?.method).toEqual(legacy)
+    methods.set('openai', key.id)
+    expect(nextMethod(row(), -1)).toEqual(chat)
+    expect(row().action).toEqual({ type: 'auth', id: key.id })
+    expect(app.state.auth).toBeUndefined()
+  } finally {
+    await app.close()
   }
 })
 

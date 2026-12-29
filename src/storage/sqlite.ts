@@ -3,14 +3,18 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { Layout, SavedSession, WorkspaceStore } from '../core/snapshot'
-import { safeText, allowed } from '../core/engine'
+import { safeText, validID } from '../core/engine'
 import { appHome, projectKey } from './project'
 
 const id = z.string().regex(/^[1-9]\d{0,14}$/)
 const label = z.string().transform(safeText)
+// Keep old projects readable without reactivating the retired Plan mode.
+const savedMode = z
+  .enum(['ask', 'plan', 'agent'])
+  .transform((value) => (value === 'plan' ? ('ask' as const) : value))
 const model = z
   .object({ id: label, provider: label, label, context: z.number().nonnegative(), icon: label })
-  .refine((m) => allowed(m.id, m.provider))
+  .refine((m) => validID(m.id) && validID(m.provider))
 const task = z.object({
   id: label,
   name: label,
@@ -18,7 +22,8 @@ const task = z.object({
   server: label.optional(),
   detail: label.optional(),
   todoTitle: label.optional(),
-  issue: z.enum(['quota', 'auth', 'rejected', 'timeout']).optional(),
+  issue: z.enum(['quota', 'auth', 'rejected', 'timeout', 'access']).optional(),
+  exitCode: z.number().int().optional(),
   elapsedMs: z.number().nonnegative().optional(),
   offset: z.number().int().nonnegative().optional(),
 })
@@ -26,7 +31,7 @@ const file = z.object({ file: label, patch: label, additions: z.number(), deleti
 const turn = z.object({
   prompt: label,
   effort: label.optional(),
-  mode: z.enum(['ask', 'plan', 'agent']).optional(),
+  mode: savedMode.optional(),
   agent: label,
   model,
   text: label,
@@ -44,7 +49,7 @@ const conversation = z.object({
   model: model.optional(),
   effort: label.optional(),
   agent: z.object({ id: label, name: label, description: label }).optional(),
-  mode: z.enum(['ask', 'plan', 'agent']),
+  mode: savedMode,
   tokens: z.number().nonnegative(),
   history: z.array(turn),
   todos: z

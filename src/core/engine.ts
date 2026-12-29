@@ -1,6 +1,6 @@
-export type Mode = 'ask' | 'plan' | 'agent'
+export type Mode = 'ask' | 'agent'
 // Approval preferences only live for the current process. The engine and
-// persisted history still use the same three execution modes.
+// persisted history only distinguish between Chat and Agent.
 export type RunMode = Mode | 'auto' | 'bypass'
 export const executionMode = (mode: RunMode): Mode =>
   mode === 'auto' || mode === 'bypass' ? 'agent' : mode
@@ -13,6 +13,13 @@ export type Model = {
   icon: string
   efforts?: string[]
   defaultEffort?: string
+}
+// Only request a known variant. Keep provider-specific modes opt-in when
+// there is no advertised default or balanced level.
+export function defaultEffort(model?: Model) {
+  const levels = model?.efforts
+  if (model?.defaultEffort && levels?.includes(model.defaultEffort)) return model.defaultEffort
+  return levels?.includes('medium') ? 'medium' : undefined
 }
 export type Agent = { id: string; name: string; description: string }
 export type Skill = { id: string; name: string; description: string }
@@ -58,7 +65,8 @@ export type Task = {
   startedAt?: number
   elapsedMs?: number
   offset?: number
-  issue?: 'quota' | 'auth' | 'rejected' | 'timeout'
+  issue?: 'quota' | 'auth' | 'rejected' | 'timeout' | 'access'
+  exitCode?: number
 }
 export type Todo = { content: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled' }
 export type Question = {
@@ -122,8 +130,7 @@ export interface Engine {
 }
 
 export const keyOf = (model: Model) => model.provider + '/' + model.id
-export const allowed = (...ids: (string | undefined)[]) =>
-  !ids.some((id) => /(?:^|[^a-z0-9])(?:x[._-]?ai|grok(?:[0-9]+)?)(?:$|[^a-z0-9])/i.test(id ?? ''))
+export const validID = (id: string) => !!id.trim() && !/[\t\n]/.test(id) && safeText(id) === id
 
 // Strip terminal control sequences, including OSC hyperlinks, from untrusted output.
 export function safeText(value: string) {

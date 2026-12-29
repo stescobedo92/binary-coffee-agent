@@ -3,7 +3,7 @@ import { appHome, projectKey, projectRoot } from '../storage/project'
 import { join } from 'node:path'
 import type { OpenCode, OpenCodeEvent } from '@opencode/sdk'
 import {
-  allowed,
+  validID,
   message,
   safeText,
   type Change,
@@ -14,10 +14,10 @@ import {
   type Answer,
   type Todo,
 } from '../core/engine'
-import { identity } from '../core/identity'
+import { identity, providerName } from '../core/identity'
 import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
-import { readTodos, failureKind, questionForm } from './agent-tools'
+import { readTodos, failureKind, questionForm, shellFailure } from './agent-tools'
 import { autoEligible } from './auto'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
@@ -45,7 +45,6 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 const instructions: Record<Mode, string> = {
   agent:
     'Use available workspace tools and relevant MCP tools to carry out the requested task. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
-  plan: 'Plan the requested work. You may request read access to inspect the project. Do not modify files or execute commands.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
 }
 
@@ -58,15 +57,9 @@ export interface OpenOptions {
   isolated?: { config: Record<string, unknown>; origin: string; persistent?: boolean }
 }
 
-const rules = ['xai', 'x-ai', 'x.ai'].flatMap((resource) =>
-  ['provider.use', 'integration.use'].map((action) => ({ action, resource, effect: 'deny' })),
-)
-
 export function permissions(mode: Mode) {
   const effect = mode === 'agent' ? ('ask' as const) : ('deny' as const)
-  const rules = [{ action: '*', resource: '*', effect }]
-  if (mode === 'plan') rules.push({ action: 'read', resource: '*', effect: 'ask' })
-  return rules
+  return [{ action: '*', resource: '*', effect }]
 }
 
 export async function host(options: OpenOptions, servers?: Record<string, unknown>) {
@@ -85,18 +78,13 @@ export async function host(options: OpenOptions, servers?: Record<string, unknow
         experimental: { todo: true },
         ...isolated?.config,
         ...(servers && Object.keys(servers).length ? { mcp: { servers } } : {}),
-        policies: rules,
       }),
     },
     instructions: { claude: false },
     models: { fetch: false },
     fetch: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
-      if (
-        /(^|\.)(x\.ai|xai\.com|grok\.com)$/i.test(url.hostname) ||
-        (isolated && url.origin !== isolated.origin)
-      )
-        throw Error('Blocked provider')
+      if (isolated && url.origin !== isolated.origin) throw Error('Blocked provider')
       return fetch(input, init)
     },
   })
@@ -249,8 +237,8 @@ export class OpenCodeEngine implements Engine {
     this.servers = servers.data.map((s) => safeText(s.name)).sort((a, b) => b.length - a.length)
     const labels = new Map(
       providers.data
-        .filter((p) => allowed(p.id, p.canonical, p.integrationID, p.name))
-        .map((p) => [p.id, safeText(p.name)]),
+        .filter((p) => validID(p.id))
+        .map((p) => [p.id, providerName(p.id, safeText(p.name))]),
     )
     this.emit({
       type: 'catalog',
@@ -262,9 +250,7 @@ export class OpenCodeEngine implements Engine {
               (!m.type || m.type === 'chat') &&
               m.status !== 'deprecated' &&
               labels.has(m.providerID) &&
-              allowed(m.id, m.modelID, m.name, m.family, m.canonical, m.providerID) &&
-              m.id === safeText(m.id) &&
-              m.providerID === safeText(m.providerID),
+              validID(m.id),
           )
           .map((m) => ({
             id: m.id,
@@ -285,13 +271,7 @@ export class OpenCodeEngine implements Engine {
           }))
           .sort((a, b) => a.provider.localeCompare(b.provider)),
         agents: agents.data
-          .filter(
-            (a) =>
-              a.mode !== 'subagent' &&
-              a.id !== 'plan' &&
-              !a.hidden &&
-              allowed(a.model?.providerID, a.model?.id),
-          )
+          .filter((a) => a.mode !== 'subagent' && a.id !== 'plan' && !a.hidden && validID(a.id))
           .map((a) => ({
             id: a.id,
             name: a.id === 'build' ? 'Developer' : safeText(a.name),
@@ -314,13 +294,14 @@ export class OpenCodeEngine implements Engine {
   }
 
   async send(p: Prompt) {
-    if (this.running || !allowed(p.model.id, p.model.provider)) throw Error('Model unavailable')
+    if (this.running || !validID(p.model.id) || !validID(p.model.provider))
+      throw Error('Model unavailable')
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
     this.running = true
     try {
       const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
-      const agent = p.mode === 'plan' ? 'plan' : p.agent.id
+      const agent = p.agent.id
       if (!this.session) {
         const session = await this.sdk.sessions.create({
           location: this.location,
@@ -491,7 +472,11 @@ export class OpenCodeEngine implements Engine {
       case 'session.tool.success':
       case 'session.tool.failed': {
         const tool = this.tools.get(e.data.id)
-        if (e.type === 'session.tool.success') {
+        const failure =
+          e.type === 'session.tool.success' && tool && !tool.server
+            ? shellFailure(tool.name, e.data.metadata, e.data.content)
+            : undefined
+        if (e.type === 'session.tool.success' && !failure) {
           if (tool?.name === 'todowrite' && !tool.server) {
             const items = readTodos(e.data.metadata?.todos) ?? tool.todos
             if (items) this.emit({ type: 'todos', items, taskID: e.data.id })
@@ -504,8 +489,9 @@ export class OpenCodeEngine implements Engine {
           task: {
             id: e.data.id,
             name: tool?.name ?? 'tool',
-            issue: e.type === 'session.tool.failed' ? failureKind(e.data.error.message) : undefined,
-            status: e.type === 'session.tool.success' ? 'done' : 'failed',
+            issue: e.type === 'session.tool.failed' ? failureKind(e.data.error.message) : failure?.issue,
+            exitCode: failure?.exitCode,
+            status: e.type === 'session.tool.success' && !failure ? 'done' : 'failed',
           },
         })
         this.tools.delete(e.data.id)

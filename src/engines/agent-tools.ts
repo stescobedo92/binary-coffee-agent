@@ -31,6 +31,27 @@ export function failureKind(reason: string): Task['issue'] {
   if (/timed? ?out|timeout/i.test(reason)) return 'timeout'
 }
 
+// OpenCode can deliver a successful tool event for a process that exited
+// unsuccessfully. Keep only the exit code and category, never raw shell output.
+export function shellFailure(
+  name: string,
+  metadata: Record<string, unknown> | undefined,
+  content: readonly { type: string; text?: unknown }[],
+): Pick<Task, 'exitCode' | 'issue'> | undefined {
+  if (!['shell', 'bash', 'powershell'].includes(name)) return
+  const exitCode = metadata?.exit ?? metadata?.exitCode
+  if (typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode) || exitCode === 0) return
+  const denied = content.some(
+    (part) =>
+      part.type === 'text' &&
+      typeof part.text === 'string' &&
+      /PermissionDenied|UnauthorizedAccessException|access to the path .* is denied|access is denied|permission denied|acceso denegado|se denegó el acceso|EACCES|EPERM/i.test(
+        part.text,
+      ),
+  )
+  return { exitCode, issue: denied ? 'access' : undefined }
+}
+
 // Keep raw option values and SDK field keys out of the UI. Only the
 // original session can settle the form, independently of tool permissions.
 export function questionForm(form: Form) {

@@ -341,9 +341,9 @@ main {
   grid-template-columns: 19px minmax(0, 1fr);
   gap: 10px;
 }
-.glyph {
-  font: 20px/1.15 var(--mono);
-  color: var(--accent);
+.turn.greeting {
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
 }
 .response .dot {
   color: var(--hi);
@@ -516,9 +516,17 @@ main {
   margin-top: 12px;
 }
 .event summary {
+  position: relative;
   cursor: pointer;
   width: fit-content;
   max-width: 100%;
+}
+.event summary .activity-marker {
+  position: absolute;
+  left: -26px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
 }
 .event .task-title {
   display: inline-block;
@@ -989,12 +997,14 @@ textarea::placeholder {
   border: 1px solid var(--rule);
   border-radius: 6px;
 }
-.settings .modes button {
+.settings .modes button,
+.auth-switch button {
   color: var(--dim);
   padding: 2px 10px;
   border-radius: 4px;
 }
-.settings .modes [aria-pressed='true'] {
+.settings .modes [aria-pressed='true'],
+.auth-switch [aria-pressed='true'] {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   font-weight: 600;
@@ -1196,6 +1206,11 @@ dialog::backdrop {
 .choice .model-id {
   font-weight: 500;
 }
+.choice .effort-level {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
 .choice .tag {
   font-size: 12px;
 }
@@ -1217,6 +1232,69 @@ dialog::backdrop {
 .choice small {
   font-size: 12px;
   color: var(--dim);
+}
+.server-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dim) 34%, var(--bg));
+}
+.server-switch::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--hi);
+}
+[aria-checked='true'] .server-switch {
+  background: var(--accent);
+}
+[aria-checked='true'] .server-switch::after {
+  transform: translateX(16px);
+  background: var(--bg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-motion) .server-switch::after {
+    transition: transform 120ms ease;
+  }
+}
+.connection-row {
+  display: flex;
+  align-items: center;
+  padding-right: 12px;
+}
+.connection-row .choice {
+  flex: 1;
+  min-width: 0;
+}
+.connection-row:has(.choice.active) {
+  background: var(--panel);
+}
+.auth-switch {
+  font-size: 12px;
+  flex-wrap: wrap;
+  max-width: 52%;
+}
+.auth-switch button {
+  padding: 4px 8px;
+}
+@media (max-width: 540px) {
+  .connection-row {
+    display: grid;
+    padding: 0 0 8px;
+  }
+  .connection-row .choice {
+    width: 100%;
+  }
+  .auth-switch {
+    margin-left: 38px;
+    max-width: none;
+    justify-self: start;
+  }
 }
 .d-footer {
   padding: 12px 18px;
@@ -1359,8 +1437,11 @@ dialog::backdrop {
     grid-template-columns: 10px minmax(0, 1fr);
     gap: 7px;
   }
-  .glyph {
-    display: none;
+  .turn.greeting {
+    display: grid;
+  }
+  .event summary .activity-marker {
+    left: -16px;
   }
   .prompt {
     padding: 9px;
@@ -1972,7 +2053,7 @@ aside h2 {
 #info.board[data-section='sessions'] #overview,
 #info.board:not([data-section='sessions']) .sessions,
 #info.board #overview .group:not(.expanded),
-#overview .group:not(.expanded) :is(.panel-empty, .context-detail) {
+#overview .group:not(.expanded) .panel-empty {
   display: none;
 }
 #info.board #overview .group.expanded {
@@ -1998,12 +2079,6 @@ aside h2 {
 }
 #info.board #overview .expanded [data-action='skill'] .link {
   flex: 0 0 32%;
-}
-#overview .context-detail {
-  display: grid;
-  overflow-wrap: anywhere;
-  gap: 8px;
-  margin-top: 18px;
 }
 #info #overview .expand-panel {
   color: var(--dim);

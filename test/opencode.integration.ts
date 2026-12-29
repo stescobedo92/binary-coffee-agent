@@ -259,7 +259,7 @@ try {
   await until(() => app.state.connections.some((c) => c.id === entry.id && c.active))
   assert(!JSON.stringify(app.state).includes('fake-local-only'))
   await until(() => !!app.state.model)
-  assert(!app.state.models.some((m) => m.id.includes('grok')))
+  assert(app.state.models.some((m) => m.id === 'grok-test' && m.icon === 'grok'))
   await until(() => app.state.services.some((s) => s.name === 'cafe' && s.status === 'connected'))
   assert(!JSON.stringify(app.state.services).includes('CostaRica'))
   for (const name of ['bean', 'coffee']) {
@@ -427,6 +427,13 @@ try {
     await until(() => !bypass.state.busy || !!bypass.state.permissions.length)
     assert.equal(bypass.state.permissions.length, 0)
     assert.ok(brewResult)
+    nextTool = { name: 'shell', args: { command: 'exit 7' } }
+    await bypass.dispatch({ type: 'send', text: 'Check process exit status' })
+    await until(() => !bypass.state.busy || !!bypass.state.permissions.length)
+    assert.equal(bypass.state.permissions.length, 0)
+    const processTask = bypass.state.history.at(-1)?.tasks.find((t) => t.name === 'shell')
+    assert.equal(processTask?.status, 'failed')
+    assert.equal(processTask?.exitCode, 7)
     nextTool = questionTool
     await bypass.dispatch({ type: 'send', text: 'Choose a coffee' })
     await until(() => !!bypass.state.questions.length || !bypass.state.busy)
@@ -451,14 +458,14 @@ try {
   console.log(
     'OK · variant reaches provider · Auto reads/edits/todos · MCP asks · bypass leaves questions · SDK deletion',
   )
-  for (const mode of ['ask', 'plan']) {
-    await app.dispatch({ type: 'mode', value: mode })
-    edit = true
-    await app.dispatch({ type: 'send', text: 'Change one to two' })
-    await until(() => !!app.state.permissions.length || !app.state.busy)
-    assert.equal(app.state.permissions.length, 0)
-    assert.equal(await Bun.file(target).text(), 'one\n')
-  }
+  await app.dispatch({ type: 'mode', value: 'ask' })
+  edit = true
+  await app.dispatch({ type: 'send', text: 'Change one to two' })
+  await until(() => !!app.state.permissions.length || !app.state.busy)
+  assert.equal(app.state.permissions.length, 0)
+  assert.equal(await Bun.file(target).text(), 'one\n')
+  assert.equal(edit, true, 'Chat must not offer the edit tool')
+  edit = false
   assert(keyObserved)
   const saved = app.snapshot('1', false)
   assert(saved.reference)
@@ -495,7 +502,7 @@ try {
   assert(app.state.services.some((m) => m.name === 'grinder' && m.status === 'disabled'))
   assert(requests.every((id) => ['bean', 'coffee'].includes(id)))
   console.log(
-    'OK · OpenCode SDK · loopback SSE · model switch · permissions · ask/plan · agents · skills · MCP · reset',
+    'OK · OpenCode SDK · loopback SSE · model switch · permissions · chat · agents · skills · MCP · reset',
   )
 } finally {
   server.stop(true)

@@ -22,6 +22,8 @@ import {
   activity,
   activityHeading,
   approvalLabel,
+  authOptions,
+  nextMethod,
   effortLabel,
   agentLabel,
   duration,
@@ -206,7 +208,14 @@ export function Terminal(props: {
     const value = title(item, s().lang)
     return value.length > n ? value.slice(0, n - 1) + '…' : value
   }
-  const modal = createMemo(() => menu(s(), view() ?? 'commands', props.files, deleteTarget()))
+  const [authSelection, setAuthSelection] = createSignal(new Map<string, string>())
+  function switchMethod(i: number, method: { provider: string; id: string }) {
+    setAuthSelection((previous) => new Map(previous).set(method.provider, method.id))
+    select(i)
+  }
+  const modal = createMemo(() =>
+    menu(s(), view() ?? 'commands', props.files, deleteTarget(), authSelection()),
+  )
   const options = createMemo(() => filter(modal().choices, query()))
   const rows = () => Math.max(2, Math.min(9, Math.floor((height() - 12) / rowHeight())))
   const start = () => Math.max(0, index() - rows() + 1)
@@ -272,6 +281,7 @@ export function Terminal(props: {
       default:
         if (!isMenu(key)) return
         if (s().busy && !['sessions', 'commands', 'repos'].includes(key)) return
+        if (key === 'connect') setAuthSelection(new Map())
         search('')
         show(key)
         select(initialChoice(s(), key, options()))
@@ -279,8 +289,9 @@ export function Terminal(props: {
   }
   function choose(i: number) {
     const item = options()[i]
-    if (!item) return
+    if (!item || (item.toggle !== undefined && !item.action)) return
     if (item.action?.type === 'mcp') {
+      select(i)
       void send(item.action)
       return
     }
@@ -393,7 +404,11 @@ export function Terminal(props: {
         if (view() === 'connect' && s().authBusy) void send({ type: 'cancelAuth' })
         show(undefined)
       } else if (key === 'return' || key === 'enter') choose(index())
-      else if (key === 'down' || key === 'up') {
+      else if (view() === 'connect' && (key === 'left' || key === 'right')) {
+        const method = nextMethod(options()[index()], key === 'right' ? 1 : -1)
+        if (!method) return
+        switchMethod(index(), method)
+      } else if (key === 'down' || key === 'up') {
         const n = options().length || 1
         select((index() + n + (key === 'down' ? 1 : -1)) % n)
       } else return
@@ -632,6 +647,8 @@ export function Terminal(props: {
     )
   }
   function Answer(p: { item: Turn }) {
+    const parts = createMemo(() => (s(), turnParts(p.item)))
+    const startsWithActivity = () => Array.isArray(parts()[0])
     const text = () => {
       s()
       return p.item.text
@@ -654,20 +671,25 @@ export function Terminal(props: {
     return (
       <box>
         <box flexDirection="row" gap={1}>
-          <text fg={theme().fg}>●</text>
+          <text fg={startsWithActivity() ? theme().green : theme().fg}>
+            {startsWithActivity() ? '◉' : '●'}
+          </text>
           <box flexGrow={1} minWidth={0} gap={spacious() ? 1 : 0}>
             <Show when={inActivity() && !p.item.tasks.length}>
               <box flexDirection="row" gap={1}>
                 {metadata()}
               </box>
             </Show>
-            <For each={(s(), turnParts(p.item))}>
-              {(part) =>
+            <For each={parts()}>
+              {(part, index) =>
                 typeof part === 'string' ? (
                   <Markdown blocks={markdown(part)} />
                 ) : (
                   <box>
                     <box flexDirection="row" gap={1}>
+                      <Show when={index() > 0}>
+                        <text fg={theme().green}>◉</text>
+                      </Show>
                       <ActivityLabel tasks={part} />
                       <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
                     </box>
@@ -894,7 +916,9 @@ export function Terminal(props: {
           <b>{p.title}</b>
         </text>
         <box flexGrow={1} />
-        <Expand id={p.id} />
+        <Show when={p.id !== 'context'}>
+          <Expand id={p.id} />
+        </Show>
         <text fg={p.id === 'context' ? theme().green : theme().dim}>{p.count ?? ''}</text>
       </box>
     )
@@ -1029,9 +1053,12 @@ export function Terminal(props: {
             >
               <Show when={!s().history.length}>
                 <box marginTop={1} gap={1}>
-                  <text fg={theme().green}>
-                    <b>✦ Binary Coffee</b>
-                  </text>
+                  <box flexDirection="row" alignItems="center" gap={1}>
+                    <Icon id="brand" animated />
+                    <text fg={theme().fg}>
+                      <b>Binary Coffee</b>
+                    </text>
+                  </box>
                   <text fg={theme().fg}>
                     {s().loading
                       ? t('Iniciando el motor…', 'Starting engine…')
@@ -1197,7 +1224,7 @@ export function Terminal(props: {
                   </For>
                   <text fg={theme().dim}>/</text>
                   <text fg={theme().fg} onMouseDown={() => open('agents')}>
-                    {s().mode === 'plan' ? 'Plan' : agentLabel(s(), s().agent)}
+                    {agentLabel(s(), s().agent)}
                   </text>
                 </box>
                 <box flexGrow={1} />
@@ -1272,10 +1299,6 @@ export function Terminal(props: {
                           (s().model?.context ? short(s().model!.context) : '—') +
                           ' tokens'}
                       </text>
-                      <Show when={expandedPanel() === 'context'}>
-                        <text fg={theme().fg}>{s().model?.id}</text>
-                        <text fg={theme().dim}>{'/effort ' + effortLabel(s())}</text>
-                      </Show>
                     </Show>
                     <Show when={visible('tasks')}>
                       <Group id="tasks" title={t('Tareas', 'Tasks')} count={todoCount(s().todos)} />
@@ -1591,8 +1614,12 @@ export function Terminal(props: {
                   focused
                   value={query()}
                   onInput={(q) => {
+                    if (view() === 'commands' && !s().busy && /^\/?effort\s/i.test(q)) {
+                      show('effort')
+                      q = q.replace(/^\/?effort\s+/i, '')
+                    }
                     search(q)
-                    select(0)
+                    select(view() === 'effort' && !q ? initialChoice(s(), 'effort', options()) : 0)
                   }}
                   placeholder={t('Filtrar…', 'Filter…')}
                   focusedTextColor={theme().fg}
@@ -1631,10 +1658,30 @@ export function Terminal(props: {
                     >
                       <b>{opt.name}</b>
                     </text>
-                    <text wrapMode="none" fg={theme().dim}>
-                      {opt.note ?? ''}
-                    </text>
+                    <Show when={opt.note}>
+                      <text wrapMode="none" fg={theme().dim}>
+                        {opt.note}
+                      </text>
+                    </Show>
                   </box>
+                  <Show when={opt.toggle !== undefined}>
+                    <text fg={opt.toggle ? theme().green : theme().dim}>
+                      {opt.toggle ? '[──●]' : '[●──]'}
+                    </text>
+                  </Show>
+                  <For each={authOptions(s(), opt)}>
+                    {({ method, label, selected }) => (
+                      <text
+                        fg={selected ? theme().green : theme().dim}
+                        onMouseDown={(e) => {
+                          e.stopPropagation()
+                          switchMethod(i() + start(), method)
+                        }}
+                      >
+                        {selected ? '[' + label + ']' : label}
+                      </text>
+                    )}
+                  </For>
                   <Show when={opt.active}>
                     <text fg={theme().green}>{t('✓ Actual', '✓ Current')}</text>
                   </Show>
@@ -1642,7 +1689,9 @@ export function Terminal(props: {
               )}
             </For>
             <text marginTop={1} fg={theme().dim}>
-              {t('↑↓ elegir   ↵ confirmar   Esc volver', '↑↓ select   ↵ confirm   Esc back')}
+              {(view() === 'connect' && !auth() && width() >= 56
+                ? t('←→ método   ', '←→ method   ')
+                : '') + t('↑↓ elegir   ↵ confirmar   Esc volver', '↑↓ select   ↵ confirm   Esc back')}
             </text>
           </box>
         </Show>

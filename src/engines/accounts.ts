@@ -1,6 +1,7 @@
 import { authorizationUrl } from './browser'
+import { providerName } from '../core/identity'
 import type { OpenCode } from '@opencode/sdk'
-import { allowed, safeText, type Connection, type Emit } from '../core/engine'
+import { validID, safeText, type Connection, type Emit } from '../core/engine'
 
 // OpenCode can return an empty index while it starts its integrations.
 // Use the same bounded wait for interactive sign-in and the login command.
@@ -52,11 +53,12 @@ export class Accounts {
     const entries: Connection[] = []
     for (const integration of data) {
       const { id: provider, name, connections } = integration
-      if (!allowed(provider, name)) continue
+      if (!validID(provider)) continue
       for (const method of integration.methods) {
         if ((method.type !== 'key' && method.type !== 'oauth') || method.form) continue
         const kind = method.type
         const id = provider + '/' + (method.type === 'oauth' ? method.id : 'key')
+        if (!validID(id)) continue
         const active =
           !integration.experimental?.status &&
           !(
@@ -71,7 +73,7 @@ export class Accounts {
         entries.push({
           id,
           provider,
-          name: safeText(name),
+          name: providerName(provider, safeText(name)),
           method: method.type === 'oauth' ? safeText(method.label) : 'API',
           kind,
           active,
@@ -81,7 +83,7 @@ export class Accounts {
     const priority = (c: Connection) =>
       (c.active ? -100 : 0) +
       (/legacy/i.test(c.method) ? 20 : 0) +
-      (['openai', 'anthropic', 'google', 'github-copilot', 'openrouter', 'opencode'].indexOf(
+      (['openai', 'anthropic', 'google', 'xai', 'github-copilot', 'openrouter', 'opencode'].indexOf(
         c.provider,
       ) + 1 || 50)
     entries.sort(

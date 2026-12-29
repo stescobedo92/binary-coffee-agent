@@ -47,7 +47,7 @@ test('restart isolates projects and engines, restores order, selected tab and cl
     await app.dispatch({ type: 'select', id: '1' })
     await app.dispatch({ type: 'select', id: '3' })
     await app.dispatch({ type: 'lang', value: 'es' })
-    await app.dispatch({ type: 'mode', value: 'plan' })
+    await app.dispatch({ type: 'mode', value: 'ask' })
     app.setDraft('último borrador')
     await app.close()
 

@@ -3,20 +3,22 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { runtime } from './runtime.mjs'
 import { handleAuthorization } from './authorization.mjs'
 import { launchTerminal } from './terminal.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const bun = join(root, 'node_modules', 'bun', 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun')
+const { bun, pty } = runtime(root)
 if (!existsSync(bun)) {
   console.error('Binary Coffee · npm ci')
   process.exit(1)
 }
 const env = { ...process.env, BNCF_WORKDIR: process.cwd() }
+if (pty) env.OPENCODE_PTY_BIN = pty
 const args = process.argv.slice(2)
 if (await launchTerminal(root, args)) process.exit(0)
 for (const name of Object.keys(env)) {
-  if (/^(?:XAI_|GROK_|BUN_OPTIONS$|OPENCODE_CONFIG_CONTENT$)/i.test(name)) delete env[name]
+  if (/^(?:BUN_OPTIONS|OPENCODE_CONFIG_CONTENT)$/i.test(name)) delete env[name]
 }
 const child = spawn(bun, ['--no-env-file', 'src/main.ts', ...args], {
   cwd: root,

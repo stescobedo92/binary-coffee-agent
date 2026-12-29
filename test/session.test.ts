@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { allowed, message, safeText, type Emit } from '../src/core/engine'
+import { validID, message, safeText, type Emit } from '../src/core/engine'
 import { identity } from '../src/core/identity'
 import { Session } from '../src/core/session'
 import { Workspace } from '../src/core/workspace'
@@ -46,9 +46,8 @@ describe('selection and authorization', () => {
     expect(app.state.model?.id).toBe('gpt-5.4')
     await app.close()
   })
-  test('blocked providers and paths never enter the selector', async () => {
-    for (const id of ['XAI', 'x-ai/grok-4', 'openrouter/x-ai/model', 'x.ai', 'grok-beta'])
-      expect(allowed(id)).toBe(false)
+  test('Grok is optional and control characters stay outside the model selector', async () => {
+    for (const id of [' ', 'provider\nname', 'bad\x1b[2J', 'x\tai']) expect(validID(id)).toBe(false)
     class Fake extends DemoEngine {
       override async open(emit: Emit) {
         await super.open((event) => {
@@ -64,7 +63,8 @@ describe('selection and authorization', () => {
     }
     const app = new Session(new Fake(), { workspace: '.', branch: '' })
     await app.start()
-    expect(menu(app.state, 'models').choices.some((c) => c.name.includes('grok'))).toBe(false)
+    expect(menu(app.state, 'models').choices.some((c) => c.name.includes('grok'))).toBe(true)
+    expect(app.state.model).toBeUndefined()
     await app.close()
   })
   test('use model identity even on a gateway', () => {
@@ -75,6 +75,7 @@ describe('selection and authorization', () => {
       'qwen3-coder:30b': 'qwen',
       'mistral-large': 'mistral',
       'deepseek-v3': 'deepseek',
+      'x-ai/grok-test': 'grok',
     }))
       expect(identity(model, 'openrouter')).toBe(icon)
   })

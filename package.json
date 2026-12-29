@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node bin/bncf.mjs",
+    "setup:windows": "node scripts/windows-runtime.mjs",
     "check": "tsc --noEmit",
     "test": "bun test --timeout 15000",
     "test:integration": "bun --no-env-file test/opencode.integration.ts",

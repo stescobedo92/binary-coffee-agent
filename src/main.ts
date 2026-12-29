@@ -63,14 +63,12 @@ async function run() {
   })
   if (v.version) return console.log('bncf ' + version)
   if (v.lang && v.lang !== 'es' && v.lang !== 'en') throw Error('--lang es|en')
-  if (v.mode !== undefined && !['agent', 'plan', 'chat', 'auto'].includes(v.mode))
-    throw Error('--mode agent|chat|plan|auto')
+  if (v.mode !== undefined && !['agent', 'chat', 'auto'].includes(v.mode))
+    throw Error('--mode agent|chat|auto')
   const auto = v.auto || v.mode === 'auto'
   const bypass = v['dangerously-skip-permissions']
-  if ((bypass && auto) || ((bypass || v.auto) && (v.mode === 'plan' || v.mode === 'chat')))
-    throw Error(
-      'Conflicting options. Choose --mode chat|plan, --auto or --dangerously-skip-permissions.',
-    )
+  if ((bypass && auto) || ((bypass || v.auto) && v.mode === 'chat'))
+    throw Error('Conflicting options. Choose --mode chat, --auto or --dangerously-skip-permissions.')
   const launchMode = bypass ? 'bypass' : auto ? 'auto' : 'agent'
   const lang: Language = v.lang === 'es' ? 'es' : 'en'
   const directory = resolve(process.env.BNCF_WORKDIR ?? process.cwd(), v.cwd ?? '.')
@@ -95,7 +93,7 @@ async function run() {
   const root = projectRoot(folder)
   const files: string[] = []
   const options = { directory: folder, personalMcp, trustProject: false }
-  const initialMode = v.mode === 'chat' ? 'ask' : v.mode === 'plan' ? 'plan' : undefined
+  const initialMode = v.mode === 'chat' ? 'ask' : undefined
   function prepare(workspaceApp: Workspace, demo: boolean) {
     files.splice(
       0,

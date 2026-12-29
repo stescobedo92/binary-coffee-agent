@@ -1,5 +1,6 @@
 import {
-  allowed,
+  defaultEffort,
+  validID,
   executionMode,
   keyOf,
   message,
@@ -92,6 +93,7 @@ export class Session {
   readonly state: State
   private listeners = new Set<() => void>()
   private deciding = new Set<string>()
+  private switchingServers = new Set<string>()
   private ready = false
   private started?: Promise<void>
   private reference?: string
@@ -212,6 +214,7 @@ export class Session {
     const model = s.models.find((m) => m.provider === 'openai' && !/-(?:ultra)?fast$/i.test(m.id))
     if (!model) return
     s.model = model
+    s.effort = defaultEffort(model)
     this.previousModel = model
     this.preferred = keyOf(model)
   }
@@ -244,15 +247,15 @@ export class Session {
       case 'catalog': {
         const key = this.preferred ?? (s.model && keyOf(s.model))
         Object.assign(s, e.catalog)
-        s.models = s.models.filter((m) => allowed(m.id, m.provider))
+        s.models = s.models.filter((m) => validID(m.id) && validID(m.provider))
         s.model = s.models.find((m) => keyOf(m) === key)
         if (
           s.model &&
-          s.effort &&
-          (!s.model.efforts?.includes(s.effort) ||
+          (!s.effort ||
+            !s.model.efforts?.includes(s.effort) ||
             (this.previousModel && keyOf(this.previousModel) !== key))
         )
-          s.effort = undefined
+          s.effort = defaultEffort(s.model)
         if (s.model) this.previousModel = s.model
         this.selectSubscriptionModel()
         s.agent = s.agents.find((a) => a.id === (s.agent?.id ?? 'build')) ?? s.agents[0]
@@ -284,6 +287,7 @@ export class Session {
         if (task) {
           task.status = e.task.status
           if (e.task.issue) task.issue = e.task.issue
+          if (e.task.exitCode !== undefined) task.exitCode = e.task.exitCode
           if (e.task.detail) task.detail = e.task.detail
           if (e.task.server) task.server = e.task.server
           if (task.status !== 'running' && task.startedAt)
@@ -370,7 +374,6 @@ export class Session {
         if (s.busy || this.resetInProgress) return
         if (
           action.value === 'agent' ||
-          action.value === 'plan' ||
           action.value === 'ask' ||
           action.value === 'auto' ||
           (action.value === 'bypass' && s.canBypass)
@@ -399,10 +402,29 @@ export class Session {
         if (s.busy) await this.engine.cancel()
       } else if (this.ready && !s.busy && !this.resetInProgress) {
         switch (action.type) {
-          case 'mcp':
-            if (s.services.some((m) => m.name === action.server))
-              await this.engine.setMcp?.(action.server, action.connect)
+          case 'mcp': {
+            const service = s.services.find((m) => m.name === action.server)
+            if (
+              !service ||
+              !this.engine.setMcp ||
+              service.status === 'pending' ||
+              this.switchingServers.has(action.server) ||
+              action.connect === (service.status === 'connected')
+            )
+              return
+            this.switchingServers.add(action.server)
+            const status = service.status
+            service.status = action.connect ? 'pending' : 'disconnecting'
+            this.publish()
+            try {
+              await this.engine.setMcp(action.server, action.connect)
+            } finally {
+              this.switchingServers.delete(action.server)
+              // The engine normally replaces the catalog with its confirmed state.
+              if (s.services.includes(service)) service.status = status
+            }
             break
+          }
           case 'auth':
             if (!this.engine.connect || s.authBusy || !s.connections.some((c) => c.id === action.id))
               return
@@ -433,7 +455,7 @@ export class Session {
             break
           case 'effort':
             if (action.value === 'default' || s.model?.efforts?.includes(action.value)) {
-              s.effort = action.value === 'default' ? undefined : action.value
+              s.effort = action.value === 'default' ? defaultEffort(s.model) : action.value
               s.error = undefined
             } else
               s.error =
@@ -444,7 +466,7 @@ export class Session {
           case 'model': {
             const model = s.models.find((m) => keyOf(m) === action.value)
             if (model) {
-              if (!s.model || keyOf(model) !== keyOf(s.model)) s.effort = undefined
+              if (!s.model || keyOf(model) !== keyOf(s.model)) s.effort = defaultEffort(model)
               s.model = model
               this.preferred = keyOf(model)
               this.previousModel = model
@@ -486,7 +508,7 @@ export class Session {
               prompt: text,
               effort: s.effort ?? s.model.defaultEffort,
               mode: executionMode(s.mode),
-              agent: s.mode === 'plan' ? 'Plan' : s.agent.name,
+              agent: s.agent.name,
               model: s.model,
               text: '',
               tasks: [],

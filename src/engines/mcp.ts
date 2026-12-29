@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { z } from 'zod'
-import { allowed } from '../core/engine'
+
+// Opting into a model provider must not activate previously excluded MCP servers.
+const allowed = (id: string) => !/(?:^|[^a-z0-9])(?:x[._-]?ai|grok(?:[0-9]+)?)(?:$|[^a-z0-9])/i.test(id)
 
 const strings = z.record(z.string(), z.string())
 const server = z.object({

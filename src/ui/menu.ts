@@ -1,14 +1,22 @@
 import { identity } from '../core/identity'
-import { keyOf, type Agent, type Language, type RunMode, type Task, type Todo } from '../core/engine'
+import {
+  defaultEffort,
+  keyOf,
+  type Agent,
+  type Connection,
+  type Language,
+  type RunMode,
+  type Task,
+  type Todo,
+} from '../core/engine'
 import { hasChatGPT, type State, type Turn } from '../core/session'
 import { title, type TabAction, type Tabs } from '../core/workspace'
 import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
 
-export const modes: RunMode[] = ['ask', 'plan', 'agent', 'auto']
+export const modes: RunMode[] = ['ask', 'agent', 'auto']
 export const modeName = (mode: RunMode, lang: Language) =>
   ({
     ask: 'Chat',
-    plan: 'Plan',
     agent: lang === 'es' ? 'Agente' : 'Agent',
     auto: 'Auto',
     bypass: lang === 'es' ? 'Sin confirmación' : 'Bypass',
@@ -16,21 +24,20 @@ export const modeName = (mode: RunMode, lang: Language) =>
 // Automatic approvals require an explicit selection, never a stray Shift+Tab.
 export const nextMode = (mode: RunMode): TabAction => ({
   type: 'mode',
-  value: mode === 'ask' ? 'plan' : mode === 'plan' ? 'agent' : 'ask',
+  value: mode === 'ask' ? 'agent' : 'ask',
 })
 export const tr = (s: State) => (es: string, en: string) => (s.lang === 'es' ? es : en)
 export function approvalLabel(s: State) {
   const t = tr(s)
   return {
     ask: t('Solo chat', 'Chat only'),
-    plan: t('Solo lectura', 'Read only'),
     agent: t('Pedir permiso', 'Ask first'),
     auto: t('Auto · proyecto', 'Auto · project'),
     bypass: t('⚠ Sin confirmación', '⚠ Bypass permissions'),
   }[s.mode]
 }
 export const effortLabel = (s: State) =>
-  s.effort ?? s.model?.defaultEffort ?? tr(s)('Predeterminado', 'Default')
+  s.effort ?? defaultEffort(s.model) ?? (s.model?.efforts?.length ? 'Auto' : '—')
 export const percent = (s: State) =>
   s.model?.context ? Math.min(100, Math.round((s.tokens * 100) / s.model.context)) : 0
 export const short = (n: number) => (n >= 1000 ? Math.round(n / 100) / 10 + 'k' : String(n))
@@ -48,6 +55,8 @@ export function statusLabel(s: State, status: string) {
       return t('Activo', 'Active')
     case 'pending':
       return t('Conectando…', 'Connecting…')
+    case 'disconnecting':
+      return t('Desconectando…', 'Disconnecting…')
     case 'disabled':
       return t('Inactivo', 'Disabled')
     case 'needs_auth':
@@ -84,8 +93,15 @@ export function waitingForApproval(s: State, task: Task) {
 }
 export function taskStatus(s: State, task: Task) {
   const t = tr(s)
+  if (task.status === 'failed' && task.exitCode !== undefined) {
+    const exit = t('Salida ', 'Exit ') + task.exitCode
+    return task.issue === 'access'
+      ? t('Acceso denegado por el sistema', 'System access denied') + ' · ' + exit
+      : exit
+  }
   if (task.status === 'failed' && task.issue)
     return {
+      access: t('Acceso denegado por el sistema', 'System access denied'),
       quota: t('Cuota agotada', 'Quota exceeded'),
       auth: t('Requiere acceso', 'Sign in required'),
       rejected: t('Rechazada', 'Rejected'),
@@ -204,9 +220,67 @@ export interface Choice {
   action?: TabAction
   insert?: string
   copyPath?: string
+  toggle?: boolean
+  methods?: Connection[]
 }
 
-export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [], target?: string) {
+// One segment per sign-in type. A separate control cycles through alternate
+// OAuth flows without putting legacy methods between subscription and API key.
+export function authOptions(s: State, item: Choice) {
+  const methods = item.methods ?? []
+  const action = item.action
+  if (methods.length < 2 || action?.type !== 'auth') return []
+  const t = tr(s)
+  const oauth = methods.filter((c) => c.kind === 'oauth')
+  const key = methods.find((c) => c.kind === 'key')
+  const index = oauth.findIndex((c) => c.id === action.id)
+  const current = oauth[Math.max(0, index)]
+  const options = []
+  if (current)
+    options.push({
+      method: current,
+      selected: index >= 0,
+      label: t('Suscripción', 'Subscription'),
+      title: current.method,
+    })
+  if (key)
+    options.push({
+      method: key,
+      selected: key.id === action.id,
+      label: t('Clave API', 'API key'),
+      title: t('Clave API', 'API key'),
+    })
+  if (index >= 0 && oauth.length > 1) {
+    const next = oauth[(index + 1) % oauth.length]!
+    options.push({
+      method: next,
+      selected: false,
+      label: '↻',
+      alternate: true,
+      title: t('Otro método de acceso · ', 'Other sign-in method · ') + next.method,
+    })
+  }
+  return options
+}
+
+export function nextMethod(item: Choice | undefined, direction: number) {
+  const action = item?.action
+  const methods = item?.methods
+  if (!methods || methods.length < 2 || action?.type !== 'auth') return
+  const i = methods.findIndex((c) => c.id === action.id)
+  return (
+    methods.find((c) => c.kind !== methods[i]?.kind) ??
+    methods[(i + direction + methods.length) % methods.length]
+  )
+}
+
+export function menu(
+  s: State & Partial<Tabs>,
+  view: Menu,
+  files: string[] = [],
+  target?: string,
+  authSelection?: ReadonlyMap<string, string>,
+) {
   const t = tr(s)
   const titles = {
     sessions: t('Sesiones', 'Sessions'),
@@ -218,7 +292,7 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
     agents: t('Agentes', 'Agents'),
     mode: t('Modo', 'Mode'),
     skills: t('Habilidades', 'Skills'),
-    mcp: 'MCP',
+    mcp: 'Model Context Protocol',
     connect: t('Conexiones', 'Connections'),
     files: t('Archivos', 'Files'),
     permissions: t('Permisos', 'Permissions'),
@@ -235,7 +309,7 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
         sessions: titles.sessions,
         close: t('Cerrar pestaña', 'Close tab'),
         agents: t('Perfiles del agente', 'Agent profiles'),
-        mode: t('Chat, Plan, Agente o Auto', 'Chat, Plan, Agent or Auto'),
+        mode: t('Chat, Agente o Auto', 'Chat, Agent or Auto'),
         repos: titles.repos,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
@@ -288,17 +362,20 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
       hint =
         s.model.id +
         (levels.length ? '' : t(' · Sin niveles configurables.', ' · No configurable levels.'))
-      choices.push({
-        name: t('Predeterminado', 'Default'),
-        note: s.model.defaultEffort ?? t('Usar el ajuste del proveedor', 'Use the provider default'),
-        active: !s.effort,
-        action: { type: 'effort', value: 'default' },
-      })
+      const base = defaultEffort(s.model)
+      if (!levels.length) choices.push({ name: '/models', command: 'models' })
+      else if (!base)
+        choices.push({
+          name: 'Auto',
+          note: t('Usar el ajuste del proveedor', 'Use the provider default'),
+          active: !s.effort,
+          action: { type: 'effort', value: 'default' },
+        })
       for (const value of levels)
         choices.push({
           name: value,
-          note: s.model.id,
-          active: s.effort === value,
+          note: value === base ? t('Predeterminado', 'Default') : undefined,
+          active: (s.effort ?? base) === value,
           action: { type: 'effort', value },
         })
       break
@@ -386,7 +463,6 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
               : modeName(mode, s.lang),
           note: {
             ask: t('Solo conversación', 'Conversation only'),
-            plan: t('Pedir permiso para leer. Sin ediciones.', 'Ask before reading. No edits.'),
             agent: t('Pedir permiso para usar herramientas', 'Ask before using tools'),
             auto: t(
               'Automatiza tareas, lecturas y ediciones locales. Pregunta por comandos, MCP y rutas externas.',
@@ -411,23 +487,25 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
         s.engine === 'Demo'
           ? t('Servidores de ejemplo', 'Sample servers')
           : s.services.length
-            ? s.mode === 'bypass'
+            ? s.mode === 'bypass' || s.mode === 'ask'
               ? approvalLabel(s)
-              : t('Modo Agente · Confirma cada uso de MCP.', 'Agent mode · Approve each MCP call.')
+              : t('Confirma cada uso de MCP.', 'Approve each MCP call.')
             : t(
                 'Añade servidores en ~/.bncf/mcp.json y reinicia bncf.',
                 'Add servers in ~/.bncf/mcp.json and restart bncf.',
               )
-      for (const server of s.services) {
-        const connect = server.status !== 'connected'
-        const enabled = s.engine !== 'Demo' && server.status !== 'pending'
+      // Stable order prevents a second click from targeting a different server.
+      for (const server of s.services.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+        const connect = server.status !== 'connected' && server.status !== 'disconnecting'
+        const enabled =
+          s.engine !== 'Demo' &&
+          !s.busy &&
+          server.status !== 'pending' &&
+          server.status !== 'disconnecting'
         choices.push({
           name: server.name,
-          note:
-            statusLabel(s, server.status) +
-            (enabled
-              ? ' · ' + (connect ? t('Conectar', 'Connect') : t('Desconectar', 'Disconnect'))
-              : ''),
+          note: statusLabel(s, server.status),
+          toggle: !connect,
           action: enabled ? { type: 'mcp', server: server.name, connect } : undefined,
         })
       }
@@ -501,9 +579,19 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
           note: subscriptionStatus(s) || titles.models,
           command: 'models',
         })
-      for (const c of s.connections)
+      for (const [provider, methods] of Map.groupBy(s.connections, (c) => c.provider)) {
+        methods.sort(
+          (a, b) =>
+            Number(a.kind === 'key') - Number(b.kind === 'key') ||
+            Number(/legacy/i.test(a.method)) - Number(/legacy/i.test(b.method)),
+        )
+        const c =
+          methods.find((m) => m.id === authSelection?.get(provider)) ??
+          methods.find((m) => m.active) ??
+          methods[0]!
         choices.push({
           name: c.name,
+          methods,
           note:
             c.kind === 'key'
               ? t('Clave API', 'API key')
@@ -516,6 +604,7 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
           active: c.active,
           action: { type: 'auth', id: c.id },
         })
+      }
       break
   }
   if (s.engine === 'Demo' && view === 'models')
@@ -528,9 +617,18 @@ export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = [],
 
 export function filter(choices: Choice[], query: string) {
   const q = query.trim().toLowerCase()
-  const matches = choices.filter((c) => (c.name + ' ' + (c.note ?? '')).toLowerCase().includes(q))
+  const matches = choices.filter(
+    (c) =>
+      (c.name + ' ' + (c.note ?? '')).toLowerCase().includes(q) ||
+      c.methods?.some((m) => (m.provider + ' ' + m.method).toLowerCase().includes(q)),
+  )
   // A typed slash command takes precedence over a match in another description.
-  const exact = matches.findIndex((item) => item.command === q || item.name === '/' + q)
+  const exact = matches.findIndex(
+    (item) =>
+      item.command === q ||
+      item.name === '/' + q ||
+      (item.action?.type === 'effort' && item.name.toLowerCase() === q),
+  )
   if (exact > 0) matches.unshift(...matches.splice(exact, 1))
   return matches
 }
@@ -561,7 +659,7 @@ export function initialChoice(s: State, view: Menu, choices: Choice[]) {
 
 export function parse(s: State, raw: string): TabAction | string {
   const text = raw.trim()
-  if (text === '/chat' || text === '/agent' || text === '/plan' || text === '/auto')
+  if (text === '/chat' || text === '/agent' || text === '/auto')
     return { type: 'mode', value: text === '/chat' ? 'ask' : text.slice(1) }
   if (text.startsWith('/effort ')) return { type: 'effort', value: text.slice(8).trim() }
   if (text.startsWith('/')) {

@@ -15,7 +15,7 @@ import { Workspace } from '../src/core/workspace'
 import { Session } from '../src/core/session'
 import { validAction } from '../src/web/server'
 import { lastSelection, ProjectStore } from '../src/storage/sqlite'
-import { parse, nextMode } from '../src/ui/menu'
+import { parse, nextMode, menu, effortLabel } from '../src/ui/menu'
 
 function temporary() {
   const dir = resolve('node_modules', '.temp')
@@ -193,6 +193,7 @@ test('modes and model effort are validated, and automatic permissions never surv
   const app = new Session(new DemoEngine(), location, 'en', demoModel)
   try {
     await app.start()
+    expect(validAction({ type: 'mode', value: 'plan' })).toBe(false)
     expect(parse(app.state, '/auto')).toEqual({ type: 'mode', value: 'auto' })
     expect(parse(app.state, '/effort high')).toEqual({ type: 'effort', value: 'high' })
     expect(nextMode('agent')).toEqual({ type: 'mode', value: 'ask' })
@@ -208,9 +209,64 @@ test('modes and model effort are validated, and automatic permissions never surv
     const saved = app.snapshot('1', false)
     expect(saved.mode).toBe('agent')
     await app.dispatch({ type: 'model', value: 'openai/gpt-5.4' })
-    expect(app.state.effort).toBeUndefined()
+    expect(app.state.effort).toBe('medium')
     expect(app.state.history[0]?.effort).toBe('high')
     expect(saved.effort).toBe('high')
+  } finally {
+    await app.close()
+  }
+})
+
+test('effort shows only advertised levels including extended variants', async () => {
+  const app = new Session(new DemoEngine(), location, 'en', demoModel)
+  try {
+    await app.start()
+    const model = app.state.model!
+    expect(effortLabel(app.state)).toBe('medium')
+    expect(menu(app.state, 'effort').choices.map((item) => item.name)).toEqual(model.efforts!)
+    model.efforts = ['high', 'xhigh', 'max', 'ultra', 'persistent']
+    model.defaultEffort = 'high'
+    await app.dispatch({ type: 'effort', value: 'default' })
+    expect(effortLabel(app.state)).toBe('high')
+    for (const value of model.efforts) {
+      await app.dispatch({ type: 'effort', value })
+      expect(menu(app.state, 'effort').choices.find((c) => c.active)?.name).toBe(value)
+      expect(effortLabel(app.state)).toBe(value)
+    }
+    await app.dispatch({ type: 'model', value: 'google/gemini-2.5-pro' })
+    expect(app.state.effort).toBeUndefined()
+    expect(menu(app.state, 'effort').choices[0]?.command).toBe('models')
+  } finally {
+    await app.close()
+  }
+})
+
+test('an MCP toggle waits for confirmation and ignores a second request while in flight', async () => {
+  let calls = 0
+  let finish!: () => void
+  const engine = Object.assign(new DemoEngine(), {
+    name: 'OpenCode' as string,
+    setMcp() {
+      calls++
+      return new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    },
+  })
+  const app = new Session(engine, location)
+  try {
+    await app.start()
+    const row = () => menu(app.state, 'mcp').choices[0]!
+    expect(row().toggle).toBe(true)
+    const action = { type: 'mcp', server: row().name, connect: false } as const
+    const pending = app.dispatch(action)
+    expect(row().action).toBeUndefined()
+    await app.dispatch(action)
+    expect(calls).toBe(1)
+    finish()
+    await pending
+    expect(row().toggle).toBe(true)
+    expect(row().action).toEqual(action)
   } finally {
     await app.close()
   }

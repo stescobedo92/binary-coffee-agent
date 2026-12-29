@@ -1,3 +1,9 @@
+export function providerName(id: string, name: string) {
+  if (id === 'xai') return 'Grok · xAI'
+  if (id === 'google') return 'Google · Gemini'
+  return name
+}
+
 // Match the actual model first. Aggregators often host many different labs.
 const families: [RegExp, string][] = [
   [/302[.-]?ai/, 'ai302'],
@@ -17,7 +23,7 @@ const families: [RegExp, string][] = [
   [/sonar|perplexity/, 'perplexity'],
   [/nemotron|nvidia/, 'nvidia'],
   [/doubao|seedance/, 'doubao'],
-  [/grok/, 'custom'],
+  [/grok|^x[.-]?ai$/, 'grok'],
 ]
 
 export function identity(id: string, provider: string, family = ''): string {

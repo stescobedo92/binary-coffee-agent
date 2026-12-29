@@ -7,11 +7,13 @@ import { connect } from './transport'
 import { startupKey, startupText, type ProjectChoice } from '../core/startup'
 import { version } from '../../package.json'
 import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from '../core/workspace'
-import type { Change, Model, Task } from '../core/engine'
+import type { Change, Connection, Model, Task } from '../core/engine'
 import {
   activity,
   activityHeading,
   approvalLabel,
+  authOptions,
+  nextMethod,
   effortLabel,
   agentLabel,
   duration,
@@ -544,7 +546,13 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
   const heading = activityHeading(tasks, state.lang)
   const title = span(heading.named ? 'task-title' : '', heading.title)
   if (heading.named) title.title = heading.title
-  const summary = node('summary', '', title, ' · ' + heading.count)
+  const summary = node(
+    'summary',
+    '',
+    span('indicator review activity-marker'),
+    title,
+    ' · ' + heading.count,
+  )
   if (metadata) summary.append(metadata)
   const group = node('details', 'event', summary)
   group.open =
@@ -575,11 +583,13 @@ function transcript(autoscroll = true) {
   const wasWaiting = log.querySelector('.decision') !== null
   const content = document.createDocumentFragment()
   if (!state.history.length) {
+    const cup = span('cup', span('brand-mark'))
+    cup.setAttribute('aria-hidden', 'true')
     content.append(
       node(
         'div',
-        'turn',
-        span('glyph', '✦'),
+        'turn greeting',
+        cup,
         node(
           'div',
           'reply',
@@ -682,7 +692,12 @@ function transcript(autoscroll = true) {
     if (!inActivity) reply.append(meta)
     content.append(
       node('div', 'prompt', node('b', '', '❯'), prompt),
-      node('div', 'turn response', span('dot', '●'), reply),
+      node(
+        'div',
+        'turn response',
+        reply.firstElementChild?.matches('.event') ? span('') : span('dot', '●'),
+        reply,
+      ),
     )
   }
   if (state.error) content.append(node('div', 'error', state.error))
@@ -951,8 +966,6 @@ function sidebar() {
     state.active,
     state.lang,
     state.model?.id,
-    state.effort,
-    state.model?.defaultEffort,
     state.model?.context,
     state.tokens,
     tasks,
@@ -969,16 +982,17 @@ function sidebar() {
     Array.from(info.querySelectorAll<HTMLElement>('.panel-list'), (list) => [list.id, list.scrollTop]),
   )
   const group = (id: string, title: string, count: string, items: Child[], more?: Child) => {
-    const toggle = node('button', 'expand-panel')
-    toggle.dataset.expand = id
-    toggle.dataset.name = title
-    toggle.setAttribute('aria-controls', id + 'List')
-    toggle.onclick = () => toggleBoard(infoPanel.dataset.section !== id, id)
-    const section = node(
-      'section',
-      'group',
-      node('h2', 'flex', title, space(), toggle, span(id === 'context' ? 'accent' : 'muted', count)),
-    )
+    const heading = node('h2', 'flex', title, space())
+    if (id !== 'context') {
+      const toggle = node('button', 'expand-panel')
+      toggle.dataset.expand = id
+      toggle.dataset.name = title
+      toggle.setAttribute('aria-controls', id + 'List')
+      toggle.onclick = () => toggleBoard(infoPanel.dataset.section !== id, id)
+      heading.append(toggle)
+    }
+    heading.append(span(id === 'context' ? 'accent' : 'muted', count))
+    const section = node('section', 'group', heading)
     section.id = 'panel-' + id
     if (items.length) {
       const list = node('div', id === 'context' ? '' : 'panel-list', ...items)
@@ -1019,18 +1033,6 @@ function sidebar() {
           ' / ' +
           (state.model?.context ? short(state.model.context) : '—') +
           ' tokens',
-      ),
-      node(
-        'div',
-        'context-detail',
-        ...(state.model ? [identity(state.model), span('muted', '/effort ' + effortLabel(state))] : []),
-        span(
-          'muted',
-          state.tokens.toLocaleString(state.lang) +
-            ' / ' +
-            (state.model?.context.toLocaleString(state.lang) ?? '—') +
-            ' tokens',
-        ),
       ),
     ]),
     group(
@@ -1301,7 +1303,7 @@ function draw() {
     )
     control.disabled = state.busy
   }
-  el('agent').textContent = state.mode === 'plan' ? 'Plan' : agentLabel(state, state.agent)
+  el('agent').textContent = agentLabel(state, state.agent)
   el('modelName').replaceChildren(
     ...(state.model ? [icon(state.model.icon), state.model.id] : [t('Elegir modelo', 'Select model')]),
   )
@@ -1371,13 +1373,20 @@ async function sync(action?: TabAction) {
     rev = -1
   }
 }
-function choices() {
-  return filter(menu(state, current, files, deleteTarget).choices, query.value)
+const authSelection = new Map<string, string>()
+const pickerMenu = () => menu(state, current, files, deleteTarget, authSelection)
+const choices = () => filter(pickerMenu().choices, query.value)
+function switchMethod(i: number, method: Connection) {
+  authSelection.set(method.provider, method.id)
+  index = i
+  list()
+  query.focus({ preventScroll: true })
 }
 function list(reset = false) {
-  const { title, hint, choices: all } = menu(state, current, files, deleteTarget)
+  const { title, hint, choices: all } = pickerMenu()
   drawAuth()
   el('pickerTitle').textContent = title
+  el('methodKeys').hidden = current !== 'connect' || !all.some((item) => (item.methods?.length ?? 0) > 1)
   const items = filter(all, query.value)
   el('hint').textContent =
     all.length && !items.length
@@ -1398,7 +1407,10 @@ function list(reset = false) {
         if (i > 11) img.loading = 'lazy'
         option.append(img)
       }
-      option.append(span('choice-text', span('model-id', item.name), node('small', '', item.note ?? '')))
+      const caption = span('choice-text', span('model-id', item.name))
+      if (item.note) caption.append(node('small', '', item.note))
+      if (item.action?.type === 'effort') caption.classList.add('effort-level')
+      option.append(caption)
       if (item.active)
         option.append(
           span(
@@ -1406,7 +1418,34 @@ function list(reset = false) {
             current === 'connect' ? t('Configurado', 'Configured') : t('Actual', 'Current'),
           ),
         )
-      option.onclick = () => choose(item)
+      option.onclick = () => {
+        index = i
+        choose(item)
+      }
+      if (item.toggle !== undefined) {
+        option.setAttribute('role', 'switch')
+        option.setAttribute('aria-label', item.name)
+        option.setAttribute('aria-checked', String(item.toggle))
+        option.disabled = !item.action
+        option.append(span('server-switch'))
+      }
+      if (item.methods && item.methods.length > 1) {
+        const controls = node('div', 'modes auth-switch')
+        controls.setAttribute('role', 'group')
+        controls.setAttribute('aria-label', item.name)
+        for (const { method, label, selected, title, alternate } of authOptions(state, item)) {
+          const control = node('button', '', label)
+          if (alternate) control.setAttribute('aria-label', title)
+          else {
+            control.dataset.kind = method.kind
+            control.setAttribute('aria-pressed', String(selected))
+          }
+          control.title = title
+          control.onclick = () => switchMethod(i, method)
+          controls.append(control)
+        }
+        return node('div', 'connection-row', option, controls)
+      }
       if (item.action?.type === 'delete') option.classList.add('confirm-delete')
       return option
     }),
@@ -1414,9 +1453,10 @@ function list(reset = false) {
   el('options').querySelector('.active')?.scrollIntoView({ block: 'nearest' })
 }
 function choose(item: Choice | undefined) {
-  if (!item) return
+  if (!item || (item.toggle !== undefined && !item.action)) return
   if (item.action?.type === 'mcp') {
     el('hint').textContent = t('Actualizando…', 'Updating…')
+    query.focus({ preventScroll: true })
     void sync(item.action)
     return
   }
@@ -1479,6 +1519,7 @@ function command(key: string, file?: string) {
   if (isMenu(key)) {
     if (state.busy && !['sessions', 'commands', 'repos'].includes(key)) return
     current = key
+    if (key === 'connect') authSelection.clear()
     query.value = ''
     if (!dialog.open) dialog.showModal()
     list(true)
@@ -1560,8 +1601,12 @@ document.addEventListener('click', (ev) => {
 })
 el('close').onclick = () => dialog.close()
 query.oninput = () => {
+  if (current === 'commands' && !state.busy && /^\/?effort\s/i.test(query.value)) {
+    current = 'effort'
+    query.value = query.value.replace(/^\/?effort\s+/i, '')
+  }
   index = 0
-  list()
+  list(current === 'effort' && !query.value)
 }
 dialog.onclose = () => {
   if (!dialog.open) {
@@ -1610,13 +1655,17 @@ document.addEventListener('keydown', (e) => {
       }
       return
     }
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (current === 'connect' && (key === 'ArrowRight' || key === 'ArrowLeft')) {
+      const method = nextMethod(choices()[index], key === 'ArrowRight' ? 1 : -1)
+      if (!method) return
+      switchMethod(index, method)
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
       if (!query.hidden) query.focus({ preventScroll: true })
       const n = choices().length || 1
       index = (index + n + (key === 'ArrowDown' ? 1 : -1)) % n
       const options = el('options')
       options.querySelector('.active')?.classList.remove('active')
-      const row = options.children[index]
+      const row = options.querySelectorAll('.choice')[index]
       row?.classList.add('active')
       if (current === 'delete') (row as HTMLButtonElement)?.focus()
       row?.scrollIntoView({ block: 'nearest' })

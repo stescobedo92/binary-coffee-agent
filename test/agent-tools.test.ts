@@ -1,9 +1,17 @@
 import { test, expect } from 'bun:test'
-import { failureKind, questionForm, readTodos } from '../src/engines/agent-tools'
+import { failureKind, questionForm, readTodos, shellFailure } from '../src/engines/agent-tools'
 import { validAction } from '../src/web/server'
 import { context7Access, mcpServers } from '../src/engines/mcp'
 import { activityHeading, todoCount, turnParts } from '../src/ui/menu'
 import type { Task } from '../src/core/engine'
+
+test('nonzero shell exits are failures even if the tool itself ran', () => {
+  const content = [{ type: 'text', text: 'UnauthorizedAccessException · private details' }]
+  expect(shellFailure('shell', { exit: 1 }, content)).toEqual({ exitCode: 1, issue: 'access' })
+  expect(shellFailure('bash', { exitCode: 7 }, [])?.exitCode).toBe(7)
+  expect(shellFailure('read', { exit: 1 }, content)).toBeUndefined()
+  expect(shellFailure('shell', { exit: 0 }, content)).toBeUndefined()
+})
 
 test('an activity changes headings at todo boundaries even without intervening prose', () => {
   const tasks: Task[] = [undefined, 'Review', 'Review', 'Build'].map((todoTitle, i) => ({
