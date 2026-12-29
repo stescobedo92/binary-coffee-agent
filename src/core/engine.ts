@@ -40,6 +40,7 @@ export type Task = {
   status: 'running' | 'done' | 'failed'
   server?: string
   detail?: string
+  todoTitle?: string
   startedAt?: number
   elapsedMs?: number
   offset?: number
@@ -75,7 +76,7 @@ export type EngineEvent =
   | { type: 'catalog'; catalog: Catalog }
   | { type: 'delta'; text: string }
   | { type: 'task'; task: Task }
-  | { type: 'todos'; items: Todo[] }
+  | { type: 'todos'; items: Todo[]; taskID?: string }
   | { type: 'question'; question: Question }
   | { type: 'answered'; id: string }
   | { type: 'usage'; tokens: number; output?: number }

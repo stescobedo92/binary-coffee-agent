@@ -50,7 +50,7 @@ const questionTool = {
   },
 }
 let askedInUI = false
-let editedInUI = false
+let uiEdit: 'start' | 'planned' | 'requested' = 'start'
 let language = ''
 let mcpName: string | undefined
 const server = Bun.serve({
@@ -74,9 +74,19 @@ const server = Bun.serve({
       askedInUI = true
       nextTool = questionTool
     }
-    if (!editedInUI && body.includes('Edición de interfaz')) {
-      editedInUI = true
-      edit = true
+    if (body.includes('Edición de interfaz')) {
+      if (uiEdit === 'start') {
+        uiEdit = 'planned'
+        nextTool = {
+          name: 'todowrite',
+          args: {
+            todos: [{ content: 'Actualizar el saludo', status: 'in_progress', priority: 'high' }],
+          },
+        }
+      } else if (uiEdit === 'planned') {
+        uiEdit = 'requested'
+        edit = true
+      }
     }
     if (body.includes('espresso-ready-CostaRica')) brewResult = true
     if (body.includes('explanations in Spanish')) language = 'es'
@@ -305,6 +315,7 @@ try {
     await app.dispatch({ type: 'reply', id: request!.id, allow })
     await until(() => !app.state.busy)
     assert.deepEqual(app.state.todos, allow ? [{ content: todo.content, status: todo.status }] : [])
+    assert.equal(app.state.history.at(-1)?.tasks[0]?.todoTitle, allow ? todo.content : undefined)
   }
   for (const cancel of [false, true]) {
     nextTool = questionTool
@@ -318,6 +329,7 @@ try {
     }
     const question = app.state.questions[0]
     assert(question, 'expected a question')
+    assert.equal(app.state.history.at(-1)?.tasks[0]?.todoTitle, undefined)
     assert.equal(question.fields[0]?.options[1]?.label, 'Latte')
     assert(!('questions' in app.snapshot('1', false)))
     await app.dispatch({ type: 'answer', id: 'stale', answers: [{ choices: [0] }] })

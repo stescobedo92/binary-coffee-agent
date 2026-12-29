@@ -240,6 +240,7 @@ test('native transcript leaves file changes above the next message', async () =>
   await app.start()
   await app.dispatch({ type: 'send', text: 'Edit the search' })
   await app.dispatch({ type: 'reply', id: app.state.permissions[0]!.id, allow: true })
+  for (const task of app.state.history[0]!.tasks) task.todoTitle = 'Update search'
   app.state.history.push({
     agent: 'Developer',
     model: app.state.model!,
@@ -254,6 +255,7 @@ test('native transcript leaves file changes above the next message', async () =>
   try {
     await ui.renderOnce()
     const frame = ui.captureCharFrame()
+    expect(frame).toMatch(/Update search\s+· 3 actions.*claude-sonnet-5/)
     expect(frame).toContain('query.trim()')
     expect(frame.indexOf('Explain the edit')).toBeGreaterThan(frame.indexOf('query.trim()'))
     expect(frame.indexOf('No additional edits.')).toBeGreaterThan(frame.indexOf('Explain the edit'))

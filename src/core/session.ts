@@ -91,6 +91,7 @@ export class Session {
   private started?: Promise<void>
   private reference?: string
   private previousModel?: Model
+  private activeTodo?: string
   private resetInProgress = false
   constructor(
     readonly engine: Engine,
@@ -240,9 +241,17 @@ export class Session {
       case 'delta':
         if (turn) turn.text += e.text
         break
-      case 'todos':
+      case 'todos': {
         s.todos = e.items
+        const active = e.items.filter((item) => item.status === 'in_progress')
+        this.activeTodo =
+          active.length === 1 ? active[0]!.content.replace(/\s+/g, ' ').trim() : undefined
+        // Associate the successful todo update itself with the item it starts.
+        // Never rename earlier operations when the agent advances its plan.
+        const update = turn?.tasks.find((task) => task.id === e.taskID)
+        if (update && active.length) update.todoTitle = this.activeTodo
         break
+      }
       case 'question':
         if (!s.questions.some((q) => q.id === e.question.id)) s.questions.push(e.question)
         break
@@ -262,6 +271,7 @@ export class Session {
         } else {
           turn.tasks.push({
             ...e.task,
+            todoTitle: this.activeTodo,
             offset: turn.text.length,
             startedAt: e.task.status === 'running' ? Date.now() : undefined,
           })
@@ -402,6 +412,8 @@ export class Session {
             if (!text || !s.model || !s.agent || text.length > 64000) return
             const skill = s.skills.find((sk) => sk.id === action.skill)
             if (action.skill && !skill) return
+            // A follow-up can be unrelated to the previous plan.
+            this.activeTodo = undefined
             s.error = undefined
             s.busy = true
             s.startedAt = Date.now()

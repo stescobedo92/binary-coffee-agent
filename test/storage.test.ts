@@ -30,6 +30,7 @@ test('restart isolates projects and engines, restores order, selected tab and cl
     app = start(root)
     expect(app.state.lang).toBe('en')
     await seedDemo(app)
+    app.state.history[0]!.tasks[0]!.todoTitle = 'Validate the search'
     await app.dispatch({ type: 'mode', value: 'ask' })
     const originalTime = app.state.sessions[0]?.updatedAt
     app.setDraft('pendiente café')
@@ -78,7 +79,8 @@ test('restart isolates projects and engines, restores order, selected tab and cl
     await app.dispatch({ type: 'select', id: '1' })
     expect(app.state.history[0]?.prompt).toContain('@search.ts')
     expect(app.state.history[0]?.changes?.[0]?.file).toBe('src/search.ts')
-    expect(app.state.changes).toEqual(app.state.history[0]?.changes)
+    expect(app.state.history[0]?.tasks[0]?.todoTitle).toBe('Validate the search')
+    expect(app.state.changes).toEqual(app.state.history[0]?.changes ?? [])
     expect(app.state.mode).toBe('agent')
     expect(app.state.todos.map((item) => item.status)).toEqual(['completed', 'completed', 'completed'])
     expect(app.state.draft).toBe('pendiente café')

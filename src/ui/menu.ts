@@ -94,8 +94,20 @@ export function taskTime(task: Task, now = Date.now()) {
   return elapsed < 10000 ? (Math.max(0, elapsed) / 1000).toFixed(1) + 's' : duration(elapsed)
 }
 
-// Offsets keep the original Markdown intact for copying. A run of tools
-// between two assistant messages becomes a single foldable activity group.
+export function activityHeading(tasks: Task[], lang: Language) {
+  const name = tasks[0]?.todoTitle
+  const named = !!name && tasks.every((task) => task.todoTitle === name)
+  const total = tasks.length
+  const unit = lang === 'es' ? (total === 1 ? 'acción' : 'acciones') : total === 1 ? 'action' : 'actions'
+  return {
+    named,
+    title: named ? name : lang === 'es' ? 'Actividad' : 'Activity',
+    count: named ? total + ' ' + unit : String(total),
+  }
+}
+
+// Offset and task boundaries keep the original Markdown intact for copying.
+// A change of active todo can split a run even without intervening prose.
 export function turnParts(turn: Turn) {
   const parts: (string | Task[])[] = []
   let cursor = 0
@@ -103,7 +115,7 @@ export function turnParts(turn: Turn) {
     const offset = Math.max(cursor, Math.min(task.offset ?? turn.text.length, turn.text.length))
     if (offset > cursor) parts.push(turn.text.slice(cursor, offset))
     const last = parts.at(-1)
-    if (Array.isArray(last)) last.push(task)
+    if (Array.isArray(last) && last[0]?.todoTitle === task.todoTitle) last.push(task)
     else parts.push([task])
     cursor = offset
   }

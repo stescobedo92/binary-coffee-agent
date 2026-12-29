@@ -518,6 +518,17 @@ main {
 .event summary {
   cursor: pointer;
   width: fit-content;
+  max-width: 100%;
+}
+.event .task-title {
+  display: inline-block;
+  max-width: min(58ch, 42vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  color: var(--txt);
+  font-weight: 600;
 }
 #log .event summary .turn-heading {
   display: inline-flex;

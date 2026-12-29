@@ -2,7 +2,7 @@ import type { Client } from '../core/application'
 import { lines, splitRows, type SplitLine } from './diff'
 import { clipboardFor } from './clipboard'
 import type { Turn } from '../core/session'
-import type { Answer, Question } from '../core/engine'
+import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
 import { grouped, groupLabel, ago, checkLabel, type Group as SessionGroup } from '../core/review'
 import { markdown, type Block, type Run } from './markdown'
@@ -20,6 +20,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { nextTab, title, type SessionInfo } from '../core/workspace'
 import {
   activity,
+  activityHeading,
   agentLabel,
   duration,
   statusLabel,
@@ -596,6 +597,25 @@ export function Terminal(props: {
       </box>
     )
   }
+  function ActivityLabel(props: { tasks: Task[] }) {
+    const heading = createMemo(() => activityHeading(props.tasks, s().lang))
+    return (
+      <>
+        <text
+          fg={heading().named ? theme().fg : theme().dim}
+          wrapMode="none"
+          truncate
+          flexShrink={1}
+          minWidth={6}
+        >
+          {heading().title}
+        </text>
+        <text fg={theme().dim} flexShrink={0}>
+          {'· ' + heading().count}
+        </text>
+      </>
+    )
+  }
   function Answer(p: { item: Turn }) {
     const [raw, setRaw] = createSignal(false)
     const text = () => {
@@ -634,7 +654,7 @@ export function Terminal(props: {
                   ) : (
                     <box>
                       <box flexDirection="row" gap={1}>
-                        <text fg={theme().dim}>{t('Actividad', 'Activity') + ' · ' + part.length}</text>
+                        <ActivityLabel tasks={part} />
                         <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
                       </box>
                       <box border={['left']} borderColor={theme().rule} paddingLeft={1}>

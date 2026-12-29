@@ -119,7 +119,7 @@ test('legacy changes stay with the successful edit after a failed attempt and a 
   expect(restored.state.history[0]?.changes?.[0]?.file).toBe('src/search.ts')
   expect(restored.state.history[1]?.changes).toBeUndefined()
   expect(restored.snapshot('1', false).changes).toBeUndefined()
-  expect(restored.state.changes).toEqual(saved.changes)
+  expect(restored.state.changes).toEqual(saved.changes ?? [])
   await restored.close()
 })
 

@@ -8,6 +8,7 @@ import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from
 import type { Change, Model, Task } from '../core/engine'
 import {
   activity,
+  activityHeading,
   agentLabel,
   duration,
   statusLabel,
@@ -534,7 +535,10 @@ function renderMarkdown(blocks: Block[], key: string) {
 }
 
 function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
-  const summary = node('summary', '', t('Actividad', 'Activity') + ' · ' + tasks.length)
+  const heading = activityHeading(tasks, state.lang)
+  const title = span(heading.named ? 'task-title' : '', heading.title)
+  if (heading.named) title.title = heading.title
+  const summary = node('summary', '', title, ' · ' + heading.count)
   if (metadata) summary.append(metadata)
   const group = node('details', 'event', summary)
   group.open =

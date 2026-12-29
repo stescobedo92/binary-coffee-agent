@@ -158,7 +158,10 @@ async function testAgent() {
     assert.equal(await page.locator('.response').last().locator('.step.done').count(), 1)
     await page.locator('#prompt').fill('Edición de interfaz')
     await page.keyboard.press('Enter')
+    await page.locator('[data-action=allow]').click()
     await page.locator('.response').last().locator('.patch[data-file]').waitFor()
+    const headline = page.locator('.response').nth(3).locator('.event summary')
+    assert.match(await headline.innerText(), /Actualizar el saludo · 2 acciones.*bean/s)
     await page.locator('[data-action=allow]').click()
     await page.waitForSelector('#prompt:enabled')
     const edited = page.locator('.response').nth(3)
@@ -174,6 +177,7 @@ async function testAgent() {
     assert.equal(await page.locator('#log .patch[data-file]').count(), 1)
     assert.equal(await file.getAttribute('aria-expanded'), 'false')
     assert.equal(await page.locator('.response').last().locator('.patch').count(), 0)
+    assert.match(await headline.innerText(), /Actualizar el saludo · 2 acciones.*bean/s)
     assert.ok(
       await page.locator('#log').evaluate((log) => {
         const patch = log.querySelector('.patch[data-file]')
@@ -186,6 +190,12 @@ async function testAgent() {
     )
     await page.locator('[data-action=showDiff]').click()
     assert.equal(await file.getAttribute('aria-expanded'), 'true')
+    await headline.click()
+    await page.locator('[data-lang=en]').click()
+    await page.waitForSelector('html[lang=en]')
+    assert.match(await headline.innerText(), /Actualizar el saludo · 2 actions.*bean/s)
+    assert.equal(await edited.locator('.event[open]').count(), 0)
+    console.log('PASS task name, action count, model, folding and language changes')
     console.log('PASS follow-up below the previous diff, autoscroll and Changes link')
   } finally {
     agent.stdin.end()

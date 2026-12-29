@@ -17,6 +17,7 @@ const task = z.object({
   status: z.enum(['running', 'done', 'failed']),
   server: label.optional(),
   detail: label.optional(),
+  todoTitle: label.optional(),
   issue: z.enum(['quota', 'auth', 'rejected', 'timeout']).optional(),
   elapsedMs: z.number().nonnegative().optional(),
   offset: z.number().int().nonnegative().optional(),

@@ -2,7 +2,33 @@ import { test, expect } from 'bun:test'
 import { failureKind, questionForm, readTodos } from '../src/engines/agent-tools'
 import { validAction } from '../src/web/server'
 import { context7Access, mcpServers } from '../src/engines/mcp'
-import { todoCount } from '../src/ui/menu'
+import { activityHeading, todoCount, turnParts } from '../src/ui/menu'
+import type { Task } from '../src/core/engine'
+
+test('an activity changes headings at todo boundaries even without intervening prose', () => {
+  const tasks: Task[] = [undefined, 'Review', 'Review', 'Build'].map((todoTitle, i) => ({
+    id: String(i),
+    name: 'read',
+    status: 'done',
+    todoTitle,
+    offset: 0,
+  }))
+  const parts = turnParts({
+    tasks,
+    prompt: 'Plan',
+    agent: 'Developer',
+    text: 'Ready',
+    model: { id: 'test', label: 'Test', icon: 'test', provider: 'test', context: 0 },
+  })
+  expect(parts).toEqual([tasks.slice(0, 1), tasks.slice(1, 3), tasks.slice(3), 'Ready'])
+  expect(activityHeading(tasks, 'en').title).toBe('Activity')
+  expect(activityHeading(tasks.slice(1, 3), 'es')).toEqual({
+    named: true,
+    title: 'Review',
+    count: '2 acciones',
+  })
+  expect(activityHeading(tasks.slice(3), 'es').count).toBe('1 acción')
+})
 
 test('task progress counts approved work and omits cancelled items', () => {
   const items = readTodos([

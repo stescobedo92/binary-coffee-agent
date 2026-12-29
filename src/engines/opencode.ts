@@ -43,7 +43,7 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 
 const instructions: Record<Mode, string> = {
   agent:
-    'Use available workspace tools and relevant MCP tools to carry out the requested task. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark each item complete only after verifying it. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
+    'Use available workspace tools and relevant MCP tools to carry out the requested task. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
   plan: 'Plan the requested work. You may request read access to inspect the project. Do not modify files or execute commands.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
 }
@@ -469,7 +469,7 @@ export class OpenCodeEngine implements Engine {
         if (e.type === 'session.tool.success') {
           if (tool?.name === 'todowrite' && !tool.server) {
             const items = readTodos(e.data.metadata?.todos) ?? tool.todos
-            if (items) this.emit({ type: 'todos', items })
+            if (items) this.emit({ type: 'todos', items, taskID: e.data.id })
           }
           for (const f of this.proposals.get(e.data.id) ?? []) this.applied.set(f.file, f)
         }
