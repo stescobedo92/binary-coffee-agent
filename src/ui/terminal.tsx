@@ -318,6 +318,8 @@ export function Terminal(props: {
             'permissions',
             'timings',
             'worktree',
+            'team',
+            'settings',
           ].includes(key)
         )
           return
@@ -411,6 +413,15 @@ export function Terminal(props: {
       return
     }
     if (!s().model) return open('models')
+    if (
+      result.type === 'team' &&
+      (s().busy ||
+        s().images.length ||
+        result.goal.length > 4000 ||
+        s().mode === 'ask' ||
+        !s().canIsolate)
+    )
+      return open('team')
     if (!s().agent || value.length > 64000) return
     if (s().busy && s().queued.length >= queueLimit) return
     if (result.type === 'send' && s().images.length) {
@@ -525,8 +536,12 @@ export function Terminal(props: {
       if (key === 'escape') {
         if (view() === 'connect' && s().authBusy) void send({ type: 'cancelAuth' })
         show(undefined)
-      } else if (key === 'return' || key === 'enter') choose(index())
-      else if (view() === 'connect' && (key === 'left' || key === 'right')) {
+      } else if (key === 'return' || key === 'enter') {
+        if (view() === 'commands' && /^\/?team\s+\S/i.test(query())) {
+          show(undefined)
+          input.insertText('/' + query().replace(/^\//, ''))
+        } else choose(index())
+      } else if (view() === 'connect' && (key === 'left' || key === 'right')) {
         const method = nextMethod(options()[index()], key === 'right' ? 1 : -1)
         if (!method) return
         switchMethod(index(), method)

@@ -1,12 +1,14 @@
 import type { Agent, Change, Language, Mode, Model, Todo } from './engine'
 import type { QueuedMessage, Turn } from './session'
 import type { ImageRef } from './images'
+import type { Assignment } from './team'
 
 // This allowlist intentionally excludes credentials, live permission requests,
 // tool handles, and the current project's trust setting.
 export interface SavedSession {
   id: string
   tree?: string
+  assignment?: Assignment
   unread: boolean
   updatedAt?: number
   reference?: string

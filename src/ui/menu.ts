@@ -287,6 +287,8 @@ const menus = [
   'timings',
   'checkpoints',
   'worktree',
+  'team',
+  'settings',
   'models',
   'effort',
   'agents',
@@ -382,6 +384,8 @@ export function menu(
     timings: t('Tiempos por turno', 'Turn timings'),
     checkpoints: t('Puntos de restauración', 'Checkpoints'),
     worktree: t('Sesiones aisladas con Git', 'Git worktree sessions'),
+    team: t('Equipo de agentes', 'Agent team'),
+    settings: t('Herramientas del proyecto', 'Project tools'),
     restore: t('¿Deshacer esta edición?', 'Undo this edit?'),
     models: t('Modelos', 'Models'),
     effort: t('Esfuerzo del modelo', 'Model effort'),
@@ -410,6 +414,8 @@ export function menu(
         timings: titles.timings,
         checkpoints: titles.checkpoints,
         worktree: titles.worktree,
+        team: titles.team,
+        settings: titles.settings,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -427,6 +433,42 @@ export function menu(
           action: { type: 'mode', value: mode },
         })
       break
+    case 'settings': {
+      hint = s.path ?? s.workspace
+      for (const name of ['timings', 'checkpoints', 'worktree', 'team'] as const)
+        choices.push({ name: titles[name], note: '/' + name, command: name })
+      break
+    }
+    case 'team': {
+      hint = t(
+        'Dos ramas desde HEAD para código y pruebas. Un tercer agente revisa ambos parches en Chat. Usa el modelo seleccionado.',
+        'Two branches from HEAD for code and tests. A third agent reviews both patches in Chat. Uses your selected model.',
+      )
+      if (s.canIsolate && !s.creatingTree && !s.busy && s.mode !== 'ask')
+        choices.push({
+          name: t('Asignar objetivo', 'Assign goal'),
+          note: '/team ' + t('objetivo · tres sesiones', 'goal · three sessions'),
+          insert: '/team ',
+        })
+      else if (!s.canIsolate || s.mode === 'ask')
+        hint = t(
+          'Selecciona Agente o Auto en un repositorio Git de confianza.',
+          'Choose Agent or Auto in a trusted Git repository.',
+        )
+      for (const tab of [...(s.sessions ?? [])].reverse())
+        if (tab.assignment)
+          choices.push({
+            name: tab.title,
+            note: [
+              tab.assignment.group.slice(0, 6),
+              tab.status,
+              tab.tree ? 'bncf/' + tab.tree : 'Chat',
+            ].join(' · '),
+            active: tab.id === s.active,
+            action: { type: 'select', id: tab.id },
+          })
+      break
+    }
     case 'worktree': {
       hint = s.creatingTree
         ? t('Creando copia de trabajo…', 'Creating worktree…')
@@ -867,6 +909,7 @@ export function parse(s: State, raw: string): TabAction | string {
   if (text === '/chat' || text === '/agent' || text === '/auto')
     return { type: 'mode', value: text === '/chat' ? 'ask' : text.slice(1) }
   if (text.startsWith('/effort ')) return { type: 'effort', value: text.slice(8).trim() }
+  if (text.startsWith('/team ')) return { type: 'team', goal: text.slice(6).trim() }
   if (text.startsWith('/')) {
     const name = text.slice(1).split(/\s+/)[0]!
     if (menu(s, 'commands').choices.some((c) => c.command === name)) return name

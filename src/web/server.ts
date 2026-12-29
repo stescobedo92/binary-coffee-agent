@@ -70,6 +70,8 @@ export function validAction(value: unknown): value is TabAction {
       return typeof a.id === 'string' && /^[0-9a-f-]{36}$/.test(a.id) && a.confirmed === true
     case 'worktree':
       return a.confirmed === true
+    case 'team':
+      return typeof a.goal === 'string' && !!a.goal.trim() && a.goal.length <= 4000
     case 'select':
     case 'close':
       return typeof a.id === 'string'

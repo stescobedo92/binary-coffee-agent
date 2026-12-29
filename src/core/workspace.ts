@@ -9,6 +9,7 @@ import {
 } from './engine'
 import type { WorkspaceStore } from './snapshot'
 import type { Worktrees } from './worktrees'
+import { assignmentPrompt, reviewPrompt, roleLabel, type Assignment } from './team'
 import type { ProjectChoice, Startup } from './startup'
 import { Session, type Action, type State } from './session'
 import { preview, referencedPulls, type Checks, type Pull, type ReviewSource } from './review'
@@ -19,11 +20,13 @@ export type TabAction =
   | Exclude<Action, { type: 'reset' }>
   | { type: 'new' }
   | { type: 'worktree'; confirmed: true }
+  | { type: 'team'; goal: string }
   | { type: 'select' | 'close'; id: string }
   | { type: 'delete'; id: string; confirmed: true }
   | { type: 'draft'; text: string }
 export interface SessionInfo {
   id: string
+  assignment?: Assignment
   tree?: string
   title: string
   summary?: string
@@ -45,6 +48,7 @@ export interface Tabs {
 export type ViewState = State & Tabs & { startup?: Startup; canManageGit?: boolean }
 interface Entry {
   id: string
+  assignment?: Assignment
   tree?: string
   location?: ProjectLocation
   stopWatch?: () => void
@@ -129,6 +133,7 @@ export class Workspace {
         item.id,
         item.unread,
         item.tree,
+        item.assignment,
       )
     }
     this.layoutChanged = this.current.state.lang !== prior.lang || this.langChosen !== !!prior.langChosen
@@ -148,13 +153,18 @@ export class Workspace {
         return {
           id: entry.id,
           tree: entry.tree,
+          assignment: entry.assignment,
           summary: preview(turn),
           updatedAt,
           unread: entry.unread,
           interrupted: turn?.interrupted,
           locked: entry.session.locked,
           pulls: entry.references.map((number) => ({ number, checks: this.checks.get(number) })),
-          title: history[0]?.prompt.replace(/\s+/g, ' ').slice(0, 90) ?? '',
+          title: entry.assignment
+            ? roleLabel(entry.assignment.role, entry.session.state.lang) +
+              ' · ' +
+              entry.assignment.goal.slice(0, 64)
+            : (history[0]?.prompt.replace(/\s+/g, ' ').slice(0, 90) ?? ''),
           model,
           status:
             permissions.length || entry.session.state.questions.length
@@ -182,7 +192,13 @@ export class Workspace {
     if (!this.trees) throw Error('Missing Git worktree provider')
     return this.engine.fork(this.trees.location(id).path, () => this.trees!.validate(id))
   }
-  private add(session: Session, existing?: string, unread = false, tree?: string) {
+  private add(
+    session: Session,
+    existing?: string,
+    unread = false,
+    tree?: string,
+    assignment?: Assignment,
+  ) {
     const id = existing ?? String(this.counter + 1)
     if (this.store?.image) session.media.load = (image) => this.store?.image?.(id, image)
     this.counter = Math.max(this.counter, Number(id))
@@ -191,6 +207,7 @@ export class Workspace {
       id,
       session,
       tree,
+      assignment,
       location: tree ? this.trees!.location(tree) : undefined,
       unread,
       busy: false,
@@ -226,7 +243,11 @@ export class Workspace {
         .filter((id) => id !== removed)
         .map((id) => {
           const entry = this.entries.get(id)!
-          return { ...entry.session.snapshot(id, entry.unread), tree: entry.tree }
+          return {
+            ...entry.session.snapshot(id, entry.unread),
+            tree: entry.tree,
+            assignment: entry.assignment,
+          }
         })
       this.store.save(
         {
@@ -248,7 +269,7 @@ export class Workspace {
       this.saveError = 'bncf · ' + message(error)
     }
   }
-  private newSession(tree?: string, previous = this.current.state) {
+  private newSession(tree?: string, previous = this.current.state, assignment?: Assignment) {
     const next = new Session(
       tree ? this.treeEngine(tree) : this.engine.fork(),
       tree ? this.trees!.location(tree) : this.location,
@@ -259,7 +280,123 @@ export class Workspace {
     )
     next.state.agent = previous.agent
     next.state.effort = previous.effort
-    return this.add(next, undefined, false, tree)
+    if (assignment) next.state.mode = assignment.role === 'review' ? 'ask' : previous.mode
+    return this.add(next, undefined, false, tree, assignment)
+  }
+
+  private async startTeam(raw: string, source: string) {
+    const owner = this.current
+    const state = owner.state
+    const goal = safeText(raw).trim()
+    if (
+      !goal ||
+      goal.length > 4000 ||
+      !state.model ||
+      !state.agent ||
+      this.creatingTree ||
+      owner.locked ||
+      !this.trees?.trusted() ||
+      state.mode === 'ask' ||
+      state.images.length
+    ) {
+      state.error =
+        state.lang === 'es'
+          ? 'Usa /team con texto de hasta 4000 caracteres en un repositorio de confianza en Agente o Auto.'
+          : 'Use /team with a text goal of up to 4000 characters in a trusted repository in Agent or Auto.'
+      this.publish()
+      return
+    }
+    this.creatingTree = true
+    state.error = undefined
+    state.draft = ''
+    const pref = { ...state }
+    this.publish()
+    const group = crypto.randomUUID()
+    try {
+      const workers: Entry[] = []
+      for (const role of ['implementation', 'tests'] as const) {
+        const tree = await this.trees.create()
+        if (this.closed) return
+        const id = this.newSession(tree, pref, { group, role, goal })
+        workers.push(this.entries.get(id)!)
+        this.open.push(id)
+        this.layoutChanged = true
+      }
+      if (source === this.active) this.active = workers[0]!.id
+      this.changed(source)
+      this.flush()
+      if (this.saveError) return
+      this.publish()
+      await Promise.all(workers.map((worker) => this.startEntry(worker)))
+      if (
+        this.closed ||
+        workers.some((w) => w.session.state.error || !w.session.state.model || !this.entries.has(w.id))
+      )
+        return
+      for (const worker of workers)
+        await worker.session.dispatch({
+          type: 'send',
+          text: assignmentPrompt(worker.assignment!, pref.lang),
+        })
+      void this.reviewTeam(workers, group, goal, pref).catch((error) => {
+        state.error = message(error)
+        this.publish()
+      })
+    } catch (error) {
+      state.error = message(error)
+    } finally {
+      this.creatingTree = false
+      this.publish()
+    }
+  }
+
+  private async reviewTeam(workers: Entry[], group: string, goal: string, pref: State) {
+    const signal = this.abort.signal
+    await Promise.all(
+      workers.map(
+        ({ session }) =>
+          new Promise<void>((resolve) => {
+            const finish = () => {
+              off()
+              signal.removeEventListener('abort', finish)
+              resolve()
+            }
+            const off = session.subscribe(() => {
+              if (!session.state.busy) finish()
+            })
+            if (!session.state.busy || signal.aborted) finish()
+            else signal.addEventListener('abort', finish, { once: true })
+          }),
+      ),
+    )
+    if (
+      this.closed ||
+      workers.some(
+        (w) =>
+          !this.entries.has(w.id) ||
+          w.session.state.error ||
+          w.session.state.history[0]?.interrupted ||
+          !w.session.state.history.length,
+      )
+    )
+      return
+    const id = this.newSession(undefined, pref, { group, goal, role: 'review' })
+    const reviewer = this.entries.get(id)!
+    this.open.push(id)
+    this.layoutChanged = true
+    this.flush()
+    this.publish()
+    if (this.saveError) return
+    await this.startEntry(reviewer)
+    if (this.closed || !this.entries.has(id) || reviewer.session.state.error) return
+    await reviewer.session.dispatch({
+      type: 'send',
+      text: reviewPrompt(
+        goal,
+        workers.map((w) => w.session.state.history[0]!),
+        pref.lang,
+      ),
+    })
   }
 
   private async remove(id: string) {
@@ -409,6 +546,9 @@ export class Workspace {
     if (action.type === 'restore' && Array.from(this.entries.values()).some((e) => e.session.locked))
       return
     switch (action.type) {
+      case 'team':
+        await this.startTeam(action.goal, source)
+        break
       case 'worktree': {
         if (!action.confirmed || !this.trees?.trusted() || this.creatingTree) return
         const actor = this.current

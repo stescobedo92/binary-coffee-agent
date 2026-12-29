@@ -1899,6 +1899,15 @@ async function submit() {
     return
   }
   if (!state.model) return command('models')
+  if (
+    result.type === 'team' &&
+    (state.busy ||
+      state.images.length ||
+      result.goal.length > 4000 ||
+      state.mode === 'ask' ||
+      !state.canIsolate)
+  )
+    return command('team')
   if (!state.agent || input.value.length > 64000) return
   if (result.type === 'send' && state.images.length) {
     if (state.model.vision === false)
@@ -1939,6 +1948,8 @@ function command(key: string, file?: string) {
         'permissions',
         'timings',
         'worktree',
+        'team',
+        'settings',
       ].includes(key)
     )
       return notify(t('Disponible cuando termine el turno.', 'Available after this turn.'), false)
@@ -2086,6 +2097,12 @@ document.addEventListener('keydown', (e) => {
   if (e.target === boardFilter && !e.ctrlKey && !e.altKey) return
   if (dialog.open) {
     if (key === 'Enter' && e.target instanceof HTMLAnchorElement) return
+    if (current === 'commands' && key === 'Enter' && /^\/?team\s+\S/i.test(query.value)) {
+      e.preventDefault()
+      dialog.close()
+      insert('/' + query.value.replace(/^\//, ''))
+      return
+    }
     if (current === 'connect' && state.auth) {
       if (key === 'Enter' && e.target === privateInput) {
         e.preventDefault()

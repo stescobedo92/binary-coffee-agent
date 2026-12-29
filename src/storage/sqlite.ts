@@ -80,6 +80,9 @@ const turn = z.object({
 })
 const conversation = z.object({
   id,
+  assignment: z
+    .object({ group: z.uuid(), role: z.enum(['implementation', 'tests', 'review']), goal: label })
+    .optional(),
   tree: z
     .string()
     .regex(/^[a-f0-9]{12}$/)
