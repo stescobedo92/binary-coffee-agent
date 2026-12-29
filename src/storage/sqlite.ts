@@ -1,0 +1,127 @@
+import { Database } from 'bun:sqlite'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { Layout, SavedSession, WorkspaceStore } from '../core/snapshot'
+import { safeText, allowed } from '../core/engine'
+import { appHome, projectKey } from './project'
+
+const id = z.string().regex(/^[1-9]\d{0,14}$/)
+const label = z.string().transform(safeText)
+const model = z
+  .object({ id: label, provider: label, label, context: z.number().nonnegative(), icon: label })
+  .refine((m) => allowed(m.id, m.provider))
+const task = z.object({ id: label, name: label, status: z.enum(['running', 'done', 'failed']) })
+const turn = z.object({
+  prompt: label,
+  agent: label,
+  model,
+  text: label,
+  tasks: z.array(task),
+  elapsedMs: z.number().nonnegative().optional(),
+  outputTokens: z.number().nonnegative().optional(),
+  interrupted: z.boolean().optional(),
+})
+const file = z.object({ file: label, patch: label, additions: z.number(), deletions: z.number() })
+const conversation = z.object({
+  id,
+  unread: z.boolean(),
+  updatedAt: z.number().int().nonnegative().optional(),
+  reference: label.optional(),
+  model: model.optional(),
+  agent: z.object({ id: label, name: label, description: label }).optional(),
+  mode: z.enum(['ask', 'plan', 'agent']),
+  tokens: z.number().nonnegative(),
+  history: z.array(turn),
+  changes: z.array(file),
+  draft: label,
+  interrupted: z.boolean(),
+})
+const layout = z.object({
+  version: z.literal(1),
+  open: z.array(id).min(1),
+  active: id,
+  lang: z.enum(['es', 'en']),
+  langChosen: z.boolean().optional(),
+})
+
+// The navigation order and updated conversations commit together. A tab switch
+// never rewrites the histories of all the other tabs.
+export class ProjectStore implements WorkspaceStore {
+  private db: Database
+  private scope: string
+  private revision = 0
+  constructor(root: string, engine: string, home = appHome()) {
+    this.scope = JSON.stringify([projectKey(root), engine])
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    this.db = new Database(join(home, 'workspaces.sqlite'), { create: true, strict: true })
+    this.db.exec(`
+      PRAGMA busy_timeout = 2500;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS projects (
+        scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, layout TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conversations (
+        scope TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(scope,id)
+      );
+    `)
+  }
+  load() {
+    const db = this.db
+    return db.transaction(() => {
+      const row = db
+        .query<{ revision: number; layout: string }, [string]>(
+          'SELECT revision,layout FROM projects WHERE scope=?',
+        )
+        .get(this.scope)
+      if (!row) return
+      const saved = layout.parse(JSON.parse(row.layout))
+      const sessions = db
+        .query<{ id: number; data: string }, [string]>(
+          'SELECT id,data FROM conversations WHERE scope=? ORDER BY id',
+        )
+        .all(this.scope)
+        .map((r) => {
+          const value = conversation.parse(JSON.parse(r.data))
+          if (value.id !== String(r.id)) throw Error('Invalid session ID')
+          return value
+        })
+      const ids = new Set(sessions.map((s) => s.id))
+      if (
+        new Set(saved.open).size !== saved.open.length ||
+        !saved.open.includes(saved.active) ||
+        saved.open.some((key) => !ids.has(key))
+      )
+        throw Error('Invalid tab layout')
+      this.revision = row.revision
+      return { ...saved, sessions }
+    })()
+  }
+  save(state: Layout, changed: SavedSession[]) {
+    const db = this.db
+    const data = changed.map((item) => [Number(item.id), JSON.stringify(item)] as const)
+    const header = JSON.stringify(state)
+    db.transaction(() => {
+      // A second CLI cannot silently replace the newer layout of another process.
+      const result =
+        this.revision === 0
+          ? db
+              .query('INSERT OR IGNORE INTO projects(scope,revision,layout) VALUES (?,1,?)')
+              .run(this.scope, header)
+          : db
+              .query('UPDATE projects SET layout=?,revision=revision+1 WHERE scope=? AND revision=?')
+              .run(header, this.scope, this.revision)
+      if (!result.changes)
+        throw Error('Otra instancia actualizó este proyecto. El estado guardado se ha conservado.')
+      const put = db.query(
+        'INSERT INTO conversations(scope,id,data) VALUES (?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data',
+      )
+      for (const [key, json] of data) put.run(this.scope, key, json)
+    })()
+    this.revision++
+  }
+  close() {
+    this.db.close()
+  }
+}

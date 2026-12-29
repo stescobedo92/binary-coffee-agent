@@ -1,0 +1,51 @@
+{
+  "name": "@binarycoffee/bncf",
+  "version": "0.1.0",
+  "description": "Binary Coffee CLI",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bncf": "bin/bncf.mjs"
+  },
+  "scripts": {
+    "start": "node bin/bncf.mjs",
+    "check": "tsc --noEmit",
+    "test": "bun test --timeout 15000",
+    "test:integration": "bun --no-env-file test/opencode.integration.ts",
+    "test:ui": "node test/ui.integration.mjs",
+    "test:window": "node test/window.integration.mjs",
+    "preview": "bun scripts/preview.ts",
+    "format": "prettier --write src test bin scripts",
+    "dev": "node bin/bncf.mjs"
+  },
+  "dependencies": {
+    "@lobehub/icons-static-svg": "1.107.0",
+    "@opencode/sdk": "2.6.7",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
+    "@resvg/resvg-js": "2.6.2",
+    "bun": "1.5.0",
+    "diff": "9.0.0",
+    "highlight.js": "11.11.1",
+    "marked": "18.4.4",
+    "playwright-core": "1.66.1",
+    "solid-js": "1.9.16",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "domutils": "4.1.2",
+    "glob": "15.0.18",
+    "minimatch": "11.0.30",
+    "tar": "8.2.3",
+    "ws": "8.23.4",
+    "parse5": "8.1.1",
+    "gitlab-ai-provider": {
+      "zod": "4.6.7"
+    }
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
+  }
+}

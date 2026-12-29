@@ -1,0 +1,434 @@
+// Exercise the actual server and browser client across process restarts, using
+// a disposable profile and no provider secrets or model requests.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { chromium } from 'playwright-core'
+
+const tmp = resolve('node_modules', '.temp')
+mkdirSync(tmp, { recursive: true })
+const home = mkdtempSync(join(tmp, 'bncf-ui-'))
+const traces = process.env.BNCF_SHOTS
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) =>
+    /^(?:SystemRoot|SystemDrive|os|windir|path|pathext|comspec|home|username|userprofile|appdata|localappdata|programfiles(?:\(x86\))?|temp|tmp|lang)$/i.test(
+      k,
+    ),
+  ),
+)
+for (const key of [
+  'HOME',
+  'USERPROFILE',
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'BNCF_HOME',
+])
+  env[key] = home
+const exe = resolve('node_modules', 'bun', 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun')
+const browser = await chromium.launch({
+  channel: process.platform === 'win32' ? 'msedge' : 'chrome',
+  headless: true,
+  chromiumSandbox: true,
+})
+const errors = []
+async function run(dir, action, demo = true) {
+  const cwd = join(home, dir, 'app')
+  mkdirSync(cwd, { recursive: true })
+  const proc = spawn(
+    exe,
+    [
+      '--no-env-file',
+      'src/main.ts',
+      '--web',
+      '--cwd',
+      cwd,
+      ...(dir === 'a' ? ['--lang', 'es', '--no-motion'] : []),
+      ...(demo ? ['--demo'] : []),
+    ],
+    { env, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  const done = once(proc, 'exit')
+  const page = await browser.newPage({ viewport: { width: 1535, height: 912 } })
+  page.setDefaultTimeout(12000)
+  page.on('pageerror', (error) => errors.push(error.message))
+  try {
+    const address = await Promise.race([
+      once(proc.stdout, 'data'),
+      done.then(() => {
+        throw Error('Startup failed')
+      }),
+    ])
+    const url = address[0].toString().match(/http:\/\/127\.0\.0\.1:\d+\/#\S+/)?.[0]
+    assert.ok(url)
+    await page.goto(url)
+    await page.waitForSelector('#tabs [aria-selected=true]')
+    const active = async (id) => page.waitForSelector('#tab-' + id + '[aria-selected=true]')
+    const snap = async (name) => {
+      if (traces) await page.screenshot({ path: join(traces, name + '.png') })
+    }
+    await action(page, active, snap)
+  } finally {
+    await page.close()
+    proc.kill()
+    await done
+  }
+}
+try {
+  await run('a', async (p, active, snap) => {
+    await p.keyboard.press('Control+n')
+    await active(2)
+    await p.locator('[data-action=models]').last().click()
+    await p.locator('.choice', { hasText: 'gpt-5.4' }).click()
+    await p.waitForSelector('#modelName .openai')
+    await p.locator('#prompt').fill('borrador guardado')
+    await p.keyboard.press('Control+n')
+    await active(3)
+    await p.locator('[data-action=models]').last().click()
+    await p.locator('.choice', { hasText: 'gemini-2.5-pro' }).click()
+    await p.waitForSelector('#modelName .gemini')
+    await p.locator('.close[data-id="1"]').click()
+    await p.waitForSelector('#tab-1', { state: 'detached' })
+    for (const id of [1, 1, 2]) {
+      await p.locator('.session[data-id="' + id + '"]').click()
+      await active(id)
+    }
+    await snap('Pestanas')
+  })
+  await run('b', async (p, active, snap) => {
+    assert.equal(await p.locator('[role=tab]').count(), 1)
+    assert.equal(await p.locator('#prompt').inputValue(), '')
+    assert.equal(await p.locator('html').getAttribute('lang'), 'en')
+    assert.match(await p.locator('#log').innerText(), /The search sends/)
+    assert.doesNotMatch(await p.locator('#log').innerText(), /Developer/)
+    assert.equal(await p.locator('.response .dot').innerText(), '●')
+    assert.equal(await p.locator('.response .turn-heading .identity').innerText(), 'claude-sonnet-5')
+    assert.equal(await p.locator('.split .line.del').count(), 1)
+    assert.equal(await p.locator('.split .line.add').count(), 3)
+    assert.ok((await p.locator('.pair mark').count()) > 0)
+    assert.match(await p.locator('.gap-row').innerText(), /11 unchanged lines/)
+    await snap('Comparison')
+    await p.locator('.event summary').click()
+    await p.locator('.patch .file').click()
+    assert.equal(await p.locator('.split').count(), 0)
+    await p.locator('[data-action=showDiff][data-file="src/search.ts"]').click()
+    await p.locator('.patch[data-file="src/search.ts"] .split').waitFor()
+    await p.locator('[data-lang=es]').click()
+    await p.waitForSelector('html[lang=es]')
+    assert.equal(await p.locator('.event[open]').count(), 1)
+    await p.locator('.event summary').click()
+    assert.match(await p.locator('#log').innerText(), /El buscador envía/)
+    assert.match(await p.locator('.session .summary').innerText(), /El buscador envía/)
+    assert.match(await p.locator('#agent').innerText(), /Desarrollador/)
+    await p.locator('[data-lang=en]').click()
+    await p.waitForSelector('html[lang=en]')
+    const progress = async (route) => {
+      const response = await route.fetch()
+      if (response.status() !== 200) return route.fulfill({ response })
+      const snapshot = await response.json()
+      snapshot.state.busy = true
+      snapshot.state.startedAt = Date.now() - 5000
+      snapshot.state.history[0].tasks[2].status = 'running'
+      snapshot.state.history[0].outputTokens = 447
+      await route.fulfill({ response, json: snapshot })
+    }
+    await p.route('**/state?*', progress)
+    await p.reload()
+    await p.waitForSelector('#activity:not([hidden])')
+    assert.match(await p.locator('#phase').innerText(), /Running/)
+    assert.match(await p.locator('#metrics').innerText(), /Test filters · 2\/3 · \d+s · ↓ 447 tokens/)
+    assert.ok(await p.locator('#activity .brand-mark').evaluate((el) => el.getAnimations().length > 0))
+    await snap('Active')
+    await p.unroute('**/state?*', progress)
+    await p.addInitScript(() => {
+      window.copyCoffee = async (text) => {
+        window.copied = text
+        return true
+      }
+    })
+    await p.route('**/state?*', async (route) => {
+      const response = await route.fetch()
+      if (response.status() !== 200) return route.fulfill({ response })
+      const snapshot = await response.json()
+      snapshot.state.history = snapshot.state.history.slice(0, 1)
+      snapshot.state.engine = 'OpenCode'
+      snapshot.state.changes = []
+      snapshot.state.history[0].tasks = []
+      snapshot.state.history[0].text = [
+        '## Ejemplo',
+        'Soy **GPT-6.3 Astra**, suma `5` y *2.5*.',
+        '',
+        '- uno',
+        '- dos',
+        '',
+        '| Prueba | Valor |',
+        '|---|---|',
+        '| café | 5 |',
+        '',
+        '```python',
+        'a = 2',
+        'print("<img>", a)',
+        '```',
+        ...(p.viewportSize().width < 600 ? ['~~~text', 'a'.repeat(320), '~~~'] : []),
+        '```diff',
+        '--- a/src/search.ts',
+        '+++ b/src/search.ts',
+        '@@ -12 +12 @@',
+        '-old',
+        '+new',
+        '```',
+      ].join('\n')
+      await route.fulfill({ response, json: snapshot })
+    })
+    await p.reload()
+    const python = p.locator('.snippet').first()
+    await python.waitFor()
+    assert.match(await python.locator('.file').innerText(), /Python/)
+    assert.equal(await python.locator('.line.add').count(), 0)
+    assert.equal(await python.locator('.line').count(), 2)
+    assert.equal(await p.locator('.reply strong').first().innerText(), 'GPT-6.3 Astra')
+    assert.equal(await p.locator('.reply .inline-code').first().innerText(), '5')
+    assert.equal(await p.locator('.reply h3').innerText(), 'Ejemplo')
+    assert.equal(await p.locator('.reply li').count(), 2)
+    assert.equal(await p.locator('.reply td').first().innerText(), 'café')
+    assert.equal(await python.locator('code img').count(), 0)
+    assert.equal(await python.locator('code').last().textContent(), 'print("<img>", a)')
+    assert.equal(await p.locator('.snippet .line.del').count(), 1)
+    assert.equal(await p.locator('.snippet .syntax-string').count(), 1)
+    assert.doesNotMatch(await p.locator('#log').innerText(), /```/)
+    await python.locator('.copy').click()
+    assert.equal(await p.evaluate(() => window.copied), 'a = 2\nprint("<img>", a)')
+    await python.locator('.markdown').click()
+    assert.match(await python.locator('.raw').innerText(), /```python/)
+    await python.locator('.preview').click()
+    await p.locator('.turn-heading .copy').click()
+    assert.match(await p.evaluate(() => window.copied), /\*\*GPT-6.3 Astra\*\*/)
+    await p.locator('.turn-heading .markdown').click()
+    assert.match(await p.locator('.reply > .raw').innerText(), /```diff/)
+    await p.locator('.turn-heading .preview').click()
+    await snap('Markdown')
+    await python.locator('.file').click()
+    assert.equal(await python.locator('code').count(), 0)
+    assert.equal(await p.locator('.snippet .line.del').count(), 1)
+    await python.locator('.file').click()
+    assert.equal(await python.locator('code').count(), 2)
+    await p.setViewportSize({ width: 1883, height: 960 })
+    const replyWidth = (await p.locator('.reply').boundingBox()).width
+    assert.ok(replyWidth > 1200)
+    assert.ok((await python.boundingBox()).width >= replyWidth - 1)
+    assert.ok((await p.locator('.answer').first().boundingBox()).width >= replyWidth - 1)
+    await p.setViewportSize({ width: 500, height: 760 })
+    await p.reload()
+    const longLine = p.locator('.snippet.example').nth(1).locator('code')
+    assert.equal(await longLine.innerText(), 'a'.repeat(320))
+    assert.ok(
+      await longLine.evaluate(
+        (node) => node.clientHeight > 2 * parseFloat(getComputedStyle(node).lineHeight),
+      ),
+    )
+    assert.ok(
+      await p
+        .locator('.snippet.example .code')
+        .nth(1)
+        .evaluate((node) => node.scrollWidth === node.clientWidth),
+    )
+    console.log('PASS highlighted Python and diff previews, safe markup and independent folding')
+  })
+  await run('a', async (p, active, snap) => {
+    await active(2)
+    assert.deepEqual(await p.locator('[role=tab]').evaluateAll((t) => t.map((x) => x.id)), [
+      'tab-2',
+      'tab-3',
+      'tab-1',
+    ])
+    assert.equal(await p.locator('#prompt').inputValue(), 'borrador guardado')
+    await p.waitForSelector('#tab-3 .gemini')
+    await p.waitForSelector('#modelName .openai')
+    await p.locator('#tab-1').click()
+    await active(1)
+    await p.waitForSelector('.patch')
+    await p.locator('#boardToggle').click()
+    await p.locator('#boardFilter').fill('Sesión 3')
+    await p.keyboard.press('Enter')
+    await active(3)
+    assert.equal(await p.locator('[role=tab]').count(), 3)
+    await p.locator('#tab-1').click()
+    await active(1)
+    await snap('Restaurado')
+    console.log('PASS project isolation, restored draft, history, tab order and focus')
+    await p.locator('#billing').click()
+    await p.locator('.choice', { hasText: 'Usar OpenCode' }).click()
+    await p.waitForSelector('.choice:has-text("ChatGPT")')
+    await snap('Cuentas')
+    assert.equal(await p.locator('.patch').count(), 0)
+    // Generate the real SDK challenge, but never follow it or expose the OAuth URL in logs.
+    await p.locator('.choice', { hasText: 'ChatGPT' }).first().click()
+    const login = p.locator('.auth a')
+    await login.waitFor({ state: 'visible' })
+    assert.equal(
+      await login.evaluate((a) => a.protocol === 'https:' && a.hostname.endsWith('.openai.com')),
+      true,
+    )
+    await p.locator('.auth button.muted').click()
+    await login.waitFor({ state: 'hidden' })
+    console.log('PASS OpenCode created a ChatGPT authorization link and cancelled the attempt')
+    await p.locator('#query').fill('OpenAI')
+    await p.locator('.choice', { hasText: 'Clave API' }).first().click()
+    await p.waitForSelector('#credential')
+    await p.locator('#credential').fill('not-a-real-api-key')
+    assert.equal(await p.locator('#credential').getAttribute('type'), 'password')
+    await snap('Clave')
+    await p.locator('.auth button.muted').click()
+    await p.waitForSelector('#credential', { state: 'hidden' })
+    await p.keyboard.press('Escape')
+    assert.equal(await p.locator('#prompt').inputValue(), '')
+    console.log('PASS demo to OpenCode, ChatGPT method, private key field and cancellation')
+  })
+  await run(
+    'a',
+    async (p, active, snap) => {
+      await p.waitForSelector('#prompt:enabled')
+      assert.equal(await p.locator('[role=tab]').count(), 1)
+      const prompt = p.locator('#prompt')
+      const title = p.locator('#pickerTitle')
+      const menu = p.locator('#picker')
+      const chat = p.locator('#options .choice', { hasText: 'ChatGPT' }).first()
+      for (const [width, height] of [
+        [2690, 1280],
+        [1280, 720],
+        [2152, 1024],
+        [1883, 960],
+      ]) {
+        await p.setViewportSize({ width, height })
+        const shell = await p.locator('#shell').boundingBox()
+        const footer = await p.locator('footer').boundingBox()
+        assert.deepEqual(shell, { x: 0, y: 0, width, height: footer.y })
+        assert.equal(footer.y + footer.height, height)
+        assert.ok((await prompt.boundingBox()).y < shell.height)
+      }
+      await snap('Inicio')
+      await p.keyboard.press('Enter')
+      await chat.waitFor()
+      assert.equal(await title.textContent(), 'Conexiones')
+      await p.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      await prompt.fill('borrador')
+      await p.keyboard.press('Enter')
+      assert.equal(await title.textContent(), 'Modelos')
+      assert.match(await p.locator('#options .active').innerText(), /Conectar cuenta/)
+      await snap('Modelos')
+      await p.keyboard.press('Enter')
+      await chat.waitFor()
+      assert.equal(await title.textContent(), 'Conexiones')
+      assert.match(await p.locator('#options .active').innerText(), /ChatGPT/)
+      await p.keyboard.press('Enter')
+      const login = p.locator('.auth a')
+      await login.waitFor()
+      assert.ok(
+        await login.evaluate((a) => a.protocol === 'https:' && a.hostname.endsWith('.openai.com')),
+      )
+      // Exercise both launch gestures, stopping before any navigation to the provider.
+      await login.evaluate((a) => {
+        a.addEventListener('click', (event) => {
+          event.preventDefault()
+          a.dataset.invoked = String(Number(a.dataset.invoked || 0) + 1)
+        })
+      })
+      await p.keyboard.press('Enter')
+      await login.click()
+      assert.equal(await login.getAttribute('data-invoked'), '2')
+      assert.match(await p.locator('.auth-status').innerText(), /Esperando autorización/)
+      await p.locator('.auth button.muted').click()
+      await login.waitFor({ state: 'hidden' })
+      await p.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      await p.locator('.settings [data-action=models]').click()
+      await p.locator('#options .choice', { hasText: 'Conectar cuenta' }).click()
+      await chat.waitFor()
+      await p.locator('#options .choice', { hasText: 'Clave API' }).first().click()
+      const key = p.locator('#credential')
+      await key.waitFor()
+      assert.equal(await key.getAttribute('type'), 'password')
+      await p.keyboard.press('Enter')
+      assert.match(await p.locator('.auth-status').innerText(), /Introduce la clave API/)
+      await key.fill('local-placeholder')
+      assert.equal(await key.getAttribute('aria-invalid'), 'false')
+      await p.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      assert.equal(await prompt.inputValue(), 'borrador')
+      await p.locator('#billing').click()
+      await chat.waitFor()
+      await p.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      await p.locator('.welcome .primary').click()
+      await chat.waitFor()
+      console.log(
+        'PASS full viewport at four sizes, Enter and click from Models to ChatGPT and masked API input, draft intact',
+      )
+    },
+    false,
+  )
+  await run('board', async (p, active, snap) => {
+    await p.route('**/state?*', async (route) => {
+      const response = await route.fetch()
+      if (response.status() !== 200) return route.fulfill({ response })
+      const snapshot = await response.json()
+      const s = snapshot.state
+      const time = Date.now()
+      const entries = [
+        [
+          'Skip empty searches',
+          'Filters are preserved. All three search tests passed.',
+          77,
+          'running',
+          1,
+        ],
+        ['Restore tabs on launch', 'Restores the active conversation and its draft.', 76, 'passed', 2],
+        ['Add syntax highlighting', 'C++ and Python snippets are ready for review.', 81, 'merged', 8],
+        ['Verify clipboard support', 'Checking multi-line selection in the terminal.', 75, 'running', 3],
+        ['Check file comparisons', 'Running the Windows and Linux suites.', 82, 'failed', 4],
+        ['Connect local tools', 'Validating the tool response after approval.', 68, 'running', 5],
+      ]
+      s.sessions = entries.map(([title, summary, number, checks, h], i) => ({
+        id: String(i + 1),
+        title,
+        summary,
+        pulls: [{ number, checks }],
+        updatedAt: time - h * 3600000,
+        model: s.model,
+        status: i < 3 ? 'idle' : 'busy',
+        unread: i === 1 || i === 2,
+      }))
+      s.open = ['1', '4', '5']
+      await route.fulfill({ response, json: snapshot })
+    })
+    await p.reload()
+    await p.waitForSelector('.session[data-id="6"]')
+    await p.locator('#boardToggle').click()
+    await p.waitForSelector('#info.board')
+    assert.equal(await p.locator('.session-section').count(), 2)
+    assert.equal(await p.locator('.unread').count(), 2)
+    await p.locator('.session-section').first().click()
+    assert.equal(await p.locator('.session').count(), 3)
+    await p.locator('.session-section').first().click()
+    await p.locator('#boardFilter').fill('#82')
+    assert.equal(await p.locator('.session').count(), 1)
+    assert.match(await p.locator('.session').innerText(), /Checks failed/)
+    await p.locator('#boardFilter').fill('')
+    await snap('SessionBoard')
+    await p.keyboard.press('Escape')
+    await p.locator('#boardFilter').waitFor({ state: 'hidden' })
+    await p.locator('#prompt').fill('/sessions')
+    await p.keyboard.press('Enter')
+    await p.locator('#boardFilter').waitFor()
+    assert.equal(await p.locator('.session').count(), 6)
+    console.log('PASS session groups, previews, PR checks, unread markers, board search and keyboard')
+  })
+  assert.deepEqual(errors, [])
+} finally {
+  await browser.close()
+  rmSync(home, { recursive: true, force: true, maxRetries: 4 })
+}

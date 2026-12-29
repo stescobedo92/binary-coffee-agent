@@ -1,0 +1,285 @@
+import { join } from 'node:path'
+import { mkdir, rm } from 'node:fs/promises'
+import { strict as assert } from 'node:assert'
+import { OpenCodeEngine } from '../src/engines/opencode'
+import { Session } from '../src/core/session'
+
+// Run in its own process. Never read developer credentials or send requests off loopback.
+const dir = join(import.meta.dir, '..', 'node_modules', '.temp', crypto.randomUUID())
+await mkdir(dir, { recursive: true })
+for (const k of Object.keys(process.env)) {
+  if (/API_KEY|OPENCODE|TOKEN|ACCESS_KEY|AUTH_|^XAI|^AWS|^GOOGLE|^OPENAI|^ANTHROPIC/i.test(k))
+    delete process.env[k]
+}
+for (const k of [
+  'USERPROFILE',
+  'HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+])
+  process.env[k] = dir
+delete process.env.BNCF_TEST_KEY
+let keyObserved = false
+let priorContextSeen = false
+const requests: string[] = []
+const target = join(dir, 'hello.txt')
+await Bun.write(target, 'one\n')
+let edit = false
+let brew = false
+let brewResult = false
+let language = ''
+let mcpName: string | undefined
+const server = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  async fetch(req) {
+    const { model, tools, messages } = (await req.json()) as {
+      model: string
+      tools?: { function?: { name?: string } }[]
+      messages?: unknown[]
+    }
+    if (req.headers.get('authorization') === 'Bearer fake-local-only') keyObserved = true
+    if (
+      JSON.stringify(messages ?? []).includes('seguimiento') &&
+      JSON.stringify(messages ?? []).includes('Hola café')
+    )
+      priorContextSeen = true
+    requests.push(model)
+    const body = JSON.stringify(messages)
+    if (body.includes('espresso-ready-CostaRica')) brewResult = true
+    if (body.includes('explanations in Spanish')) language = 'es'
+    if (body.includes('explanations in English')) language = 'en'
+    mcpName = tools?.find((tool) => tool.function?.name?.includes('brew_espresso'))?.function?.name
+    const chunk = (delta: unknown, finish_reason: string | null = null) =>
+      'data: ' +
+      JSON.stringify({
+        id: 'chatcmpl-example',
+        created: 10000,
+        model,
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta, finish_reason }],
+      }) +
+      '\n\n'
+    let result =
+      chunk({ role: 'assistant', content: 'Hola ' }) + chunk({ content: 'café' }) + chunk({}, 'stop')
+    if ((edit || (brew && mcpName)) && tools?.length) {
+      const invoke = brew
+      edit = false
+      brew = false
+      result =
+        chunk({
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_' + requests.length,
+              type: 'function',
+              function: {
+                name: invoke ? mcpName : 'edit',
+                arguments: invoke
+                  ? '{}'
+                  : JSON.stringify({ path: target, oldString: 'one', newString: 'two' }),
+              },
+            },
+          ],
+        }) + chunk({}, 'tool_calls')
+    }
+    return new Response(result + 'data: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  },
+})
+const configDir = join(dir, '.opencode')
+await Bun.write(
+  join(dir, '.bncf', 'mcp.json'),
+  JSON.stringify({
+    mcp: {
+      cafe: {
+        type: 'local',
+        command: [
+          process.execPath,
+          '--no-env-file',
+          join(import.meta.dir, 'fixtures', 'mcp-server.mjs'),
+        ],
+        environment: { COFFEE_ORIGIN: 'CostaRica' },
+        enabled: true,
+      },
+    },
+  }),
+)
+await Bun.write(
+  join(configDir, 'agents', 'cortado.md'),
+  '---\nmode: primary\ndescription: Review code\n---\nReview code.',
+)
+await Bun.write(
+  join(configDir, 'skills', 'coffee-check', 'SKILL.md'),
+  '---\nname: coffee-check\ndescription: Check the coffee\n---\nCheck.',
+)
+await Bun.write(
+  join(dir, 'opencode.jsonc'),
+  JSON.stringify({
+    mcp: { servers: { grinder: { type: 'local', disabled: true, command: ['unused'] } } },
+  }),
+)
+const engineOptions = {
+  directory: dir,
+  home: join(dir, '.bncf'),
+  trustProject: true,
+  isolated: {
+    persistent: true,
+    origin: server.url.origin,
+    config: {
+      providers: {
+        localtest: {
+          name: 'Local',
+          env: ['BNCF_TEST_KEY'],
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: server.url.href + 'v1' },
+          models: { bean: { name: 'Bean' }, coffee: { name: 'Coffee' }, 'grok-test': { name: 'Grok' } },
+        },
+      },
+    },
+  },
+}
+const engine = new OpenCodeEngine(engineOptions)
+const app = new Session(engine, { workspace: dir, branch: '' }, 'es', 'localtest/bean')
+async function until(fn: () => boolean) {
+  const deadline = Date.now() + 15000
+  while (!fn()) {
+    if (app.state.error) throw Error(app.state.error)
+    if (Date.now() > deadline)
+      throw Error('Timeout ' + JSON.stringify(app.state.models.map((m) => m.id)))
+    await Bun.sleep(50)
+  }
+  assert.equal(app.state.error, undefined)
+}
+try {
+  await app.start()
+  await until(() => app.state.connections.some((c) => c.provider === 'localtest'))
+  const entry = app.state.connections.find((c) => c.provider === 'localtest' && c.kind === 'key')!
+  assert(entry)
+  assert(app.state.connections.some((c) => c.provider === 'openai' && c.kind === 'oauth'))
+  await app.dispatch({ type: 'auth', id: entry.id })
+  assert.equal(app.state.auth?.kind, 'key')
+  await app.dispatch({ type: 'auth', id: entry.id, secret: 'fake-local-only' })
+  assert.equal(app.state.connected, 'Local')
+  await until(() => app.state.connections.some((c) => c.id === entry.id && c.active))
+  assert(!JSON.stringify(app.state).includes('fake-local-only'))
+  await until(() => !!app.state.model)
+  assert(!app.state.models.some((m) => m.id.includes('grok')))
+  await until(() => app.state.services.some((s) => s.name === 'cafe' && s.status === 'connected'))
+  assert(!JSON.stringify(app.state.services).includes('CostaRica'))
+  for (const name of ['bean', 'coffee']) {
+    await app.dispatch({ type: 'model', value: 'localtest/' + name })
+    await app.dispatch({ type: 'send', text: 'Hola' })
+    await until(() => !app.state.busy)
+    assert.equal(app.state.history.at(-1)?.text, 'Hola café')
+    assert(requests.includes(name))
+  }
+  assert.deepEqual(
+    app.state.history.map((t) => t.model.id),
+    ['bean', 'coffee'],
+  )
+  const other = new Session(engine.fork(), { workspace: dir, branch: '' }, 'es', 'localtest/bean')
+  try {
+    await other.start()
+    assert.equal(other.state.model?.id, 'bean')
+    await Promise.all([
+      app.dispatch({ type: 'send', text: 'primera' }),
+      other.dispatch({ type: 'send', text: 'segunda' }),
+    ])
+    await until(() => !app.state.busy && !other.state.busy)
+    assert.equal(other.state.history.length, 1)
+    assert.equal(other.state.history[0]?.text, 'Hola café')
+    assert.equal(app.state.history.length, 3)
+    assert.equal(app.state.history[2]?.text, 'Hola café')
+  } finally {
+    await other.close()
+  }
+  assert.equal(language, 'es')
+  await app.dispatch({ type: 'lang', value: 'en' })
+  brew = true
+  await app.dispatch({ type: 'send', text: 'Brew a coffee' })
+  await until(() => !!app.state.permissions.length || !app.state.busy)
+  assert(mcpName, 'MCP tool not offered to model')
+  assert.equal(language, 'en')
+  assert(!brewResult)
+  const mcpRequest = app.state.permissions[0]
+  assert(mcpRequest, 'MCP permission required before execution')
+  await app.dispatch({ type: 'reply', id: mcpRequest.id, allow: true })
+  await until(() => !app.state.busy)
+  assert(brewResult, 'MCP result must reach the next model request')
+  console.log(
+    'OK · local stdio MCP call and result · permission · Spanish and English session instructions',
+  )
+  await app.dispatch({ type: 'mcp', server: 'cafe', connect: false })
+  await until(() => app.state.services.some((s) => s.name === 'cafe' && s.status === 'disabled'))
+  await app.dispatch({ type: 'mcp', server: 'cafe', connect: true })
+  await until(() => app.state.services.some((s) => s.name === 'cafe' && s.status === 'connected'))
+  for (const allow of [false, true]) {
+    edit = true
+    await app.dispatch({ type: 'send', text: 'Change one to two' })
+    await until(() => !!app.state.permissions.length || !app.state.busy)
+    assert.equal(await Bun.file(target).text(), 'one\n')
+    const permission = app.state.permissions[0]!
+    assert.equal(permission?.action, 'edit')
+    assert.match(permission.files?.[0]?.patch ?? '', /-one\n\+two/)
+    await app.dispatch({ type: 'reply', id: permission.id, allow })
+    await until(() => !app.state.busy)
+    assert.equal((await Bun.file(target).text()).trim(), allow ? 'two' : 'one')
+    if (allow) assert.match(app.state.changes[0]?.patch ?? '', /-one\n\+two/)
+  }
+  await Bun.write(target, 'one\n')
+  for (const mode of ['ask', 'plan']) {
+    await app.dispatch({ type: 'mode', value: mode })
+    edit = true
+    await app.dispatch({ type: 'send', text: 'Change one to two' })
+    await until(() => !!app.state.permissions.length || !app.state.busy)
+    assert.equal(app.state.permissions.length, 0)
+    assert.equal(await Bun.file(target).text(), 'one\n')
+  }
+  assert(keyObserved)
+  const saved = app.snapshot('1', false)
+  assert(saved.reference)
+  await app.close()
+  const resumed = new Session(
+    new OpenCodeEngine(engineOptions),
+    { workspace: dir, branch: '' },
+    'es',
+    undefined,
+    saved,
+  )
+  try {
+    await resumed.start()
+    for (let i = 0; i < 80 && !resumed.state.models.some((m) => m.provider === 'localtest'); i++)
+      await Bun.sleep(100)
+    assert.equal(resumed.state.error, undefined)
+    assert(resumed.state.connections.some((c) => c.provider === 'localtest' && c.active))
+    assert(resumed.state.model)
+    await resumed.dispatch({ type: 'mode', value: 'agent' })
+    await resumed.dispatch({ type: 'send', text: 'seguimiento' })
+    for (let i = 0; i < 100 && resumed.state.busy; i++) await Bun.sleep(100)
+    assert.equal(resumed.state.error, undefined)
+    assert.equal(resumed.state.history.at(-1)?.text, 'Hola café')
+    assert.equal(resumed.snapshot('1', false).reference, saved.reference)
+    assert(priorContextSeen)
+    console.log('OK · API key · re-opened persistent SDK session · previous context preserved')
+    await resumed.dispatch({ type: 'reset' })
+    assert.equal(resumed.state.history.length, 0)
+  } finally {
+    await resumed.close()
+  }
+  assert(app.state.agents.some((a) => a.id === 'cortado'))
+  assert(app.state.skills.some((sk) => sk.id === 'coffee-check'))
+  assert(app.state.services.some((m) => m.name === 'grinder' && m.status === 'disabled'))
+  assert(requests.every((id) => ['bean', 'coffee'].includes(id)))
+  console.log(
+    'OK · OpenCode SDK · loopback SSE · model switch · permissions · ask/plan · agents · skills · MCP · reset',
+  )
+} finally {
+  server.stop(true)
+  await app.close()
+  await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => {})
+}

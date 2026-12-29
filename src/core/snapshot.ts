@@ -1,0 +1,32 @@
+import type { Agent, Change, Language, Mode, Model } from './engine'
+import type { Turn } from './session'
+
+// This allowlist intentionally excludes credentials, live permission requests,
+// tool handles, and the current project's trust setting.
+export interface SavedSession {
+  id: string
+  unread: boolean
+  updatedAt?: number
+  reference?: string
+  model?: Model
+  agent?: Agent
+  mode: Mode
+  tokens: number
+  history: Turn[]
+  changes: Change[]
+  draft: string
+  interrupted: boolean
+}
+export interface Layout {
+  version: 1
+  open: string[]
+  active: string
+  lang: Language
+  langChosen?: boolean
+}
+
+export interface WorkspaceStore {
+  load(): (Layout & { sessions: SavedSession[] }) | undefined
+  save(layout: Layout, changed: SavedSession[]): void
+  close(): void
+}

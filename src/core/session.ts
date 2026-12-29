@@ -1,0 +1,371 @@
+import {
+  allowed,
+  keyOf,
+  message,
+  safeText,
+  type Agent,
+  type Catalog,
+  type Change,
+  type AuthPrompt,
+  type Connection,
+  type Engine,
+  type EngineEvent,
+  type Language,
+  type Mode,
+  type Model,
+  type Permission,
+  type Task,
+} from './engine'
+import type { SavedSession } from './snapshot'
+
+export interface Turn {
+  prompt: string
+  agent: string
+  model: Model
+  text: string
+  tasks: Task[]
+  elapsedMs?: number
+  outputTokens?: number
+  interrupted?: boolean
+}
+export interface State extends Catalog {
+  engine: string
+  workspace: string
+  branch: string
+  lang: Language
+  loading: boolean
+  busy: boolean
+  startedAt?: number
+  updatedAt?: number
+  thinking?: boolean
+  model?: Model
+  agent?: Agent
+  mode: Mode
+  tokens: number
+  history: Turn[]
+  permissions: Permission[]
+  changes: Change[]
+  error?: string
+  draft: string
+  connections: Connection[]
+  auth?: AuthPrompt
+  authBusy?: boolean
+  browser?: 'opening' | 'sent' | 'failed'
+  connected?: string
+  canActivate?: boolean
+}
+export const hasChatGPT = (s: Pick<State, 'connections'>) =>
+  s.connections.some((c) => c.active && c.provider === 'openai' && c.kind === 'oauth') &&
+  !s.connections.some((c) => c.active && c.provider === 'openai' && c.kind === 'key')
+
+export type Action =
+  | { type: 'mcp'; server: string; connect: boolean }
+  | { type: 'auth'; id: string; secret?: string }
+  | { type: 'cancelAuth' }
+  | { type: 'send'; text: string; skill?: string }
+  | { type: 'reply'; id: string; allow: boolean }
+  | { type: 'model' | 'agent' | 'mode' | 'lang'; value: string }
+  | { type: 'cancel' }
+  | { type: 'reset' }
+
+export class Session {
+  readonly state: State
+  private listeners = new Set<() => void>()
+  private deciding = new Set<string>()
+  private ready = false
+  private started?: Promise<void>
+  private reference?: string
+  private previousModel?: Model
+  private resetInProgress = false
+  constructor(
+    readonly engine: Engine,
+    location: { workspace: string; branch: string },
+    lang: Language = 'en',
+    private preferred?: string,
+    saved?: SavedSession,
+  ) {
+    this.state = {
+      ...location,
+      lang,
+      engine: engine.name,
+      loading: true,
+      busy: false,
+      mode: 'agent',
+      models: [],
+      agents: [],
+      skills: [],
+      services: [],
+      tokens: 0,
+      history: [],
+      permissions: [],
+      changes: [],
+      draft: '',
+      connections: [],
+    }
+    if (saved) {
+      this.reference = saved.reference
+      this.previousModel = saved.model
+      this.preferred ??= saved.model && keyOf(saved.model)
+      const last = saved.history.at(-1)
+      if (saved.interrupted && last) {
+        last.interrupted = true
+        for (const task of last.tasks) if (task.status === 'running') task.status = 'failed'
+      }
+      Object.assign(this.state, {
+        updatedAt: saved.updatedAt,
+        agent: saved.agent,
+        model: saved.model,
+        mode: saved.mode,
+        tokens: saved.tokens,
+        history: saved.history,
+        changes: saved.changes,
+        draft: saved.draft,
+      })
+    }
+  }
+
+  snapshot(id: string, unread: boolean): SavedSession {
+    const { agent, model, mode, tokens, history, changes, draft, busy } = this.state
+    return {
+      id,
+      unread,
+      updatedAt: this.state.updatedAt,
+      agent,
+      model: model ?? this.previousModel,
+      mode,
+      tokens,
+      history,
+      changes,
+      draft,
+      reference: this.reference,
+      interrupted: busy,
+    }
+  }
+
+  subscribe(fn: () => void) {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  private publish() {
+    for (const listener of this.listeners) listener()
+  }
+
+  start() {
+    return (this.started ??= this.initialize())
+  }
+  private async initialize() {
+    try {
+      await this.engine.open((event) => this.receive(event), this.reference)
+      this.ready = true
+    } catch (err) {
+      this.state.error = message(err)
+    }
+    this.state.loading = false
+    this.publish()
+  }
+
+  private selectSubscriptionModel() {
+    const s = this.state
+    if (this.preferred || s.model || !hasChatGPT(s) || s.engine === 'Demo') return
+    const model = s.models.find((m) => m.provider === 'openai' && !/-(?:ultra)?fast$/i.test(m.id))
+    if (!model) return
+    s.model = model
+    this.previousModel = model
+    this.preferred = keyOf(model)
+  }
+
+  private receive(e: EngineEvent) {
+    const s = this.state
+    const turn = s.history.at(-1)
+    if (s.busy && ['delta', 'permission', 'task', 'finished'].includes(e.type)) s.updatedAt = Date.now()
+    switch (e.type) {
+      case 'connections':
+        s.connections = e.items
+        this.selectSubscriptionModel()
+        break
+      case 'auth':
+        s.auth = e.prompt
+        s.connected = e.connected
+        s.authBusy = false
+        s.error = e.error
+          ? s.lang === 'es'
+            ? 'No se pudo conectar. Revisa el método y vuelve a intentarlo.'
+            : 'Connection failed. Check the sign-in method and try again.'
+          : undefined
+        break
+      case 'reference':
+        this.reference = e.id
+        break
+      case 'warning':
+        s.error = message(e.message)
+        break
+      case 'catalog': {
+        const key = this.preferred ?? (s.model && keyOf(s.model))
+        Object.assign(s, e.catalog)
+        s.models = s.models.filter((m) => allowed(m.id, m.provider))
+        s.model = s.models.find((m) => keyOf(m) === key)
+        if (s.model) this.previousModel = s.model
+        this.selectSubscriptionModel()
+        s.agent = s.agents.find((a) => a.id === (s.agent?.id ?? 'build')) ?? s.agents[0]
+        break
+      }
+      case 'delta':
+        if (turn) turn.text += e.text
+        break
+      case 'task': {
+        if (!turn) break
+        const task = turn.tasks.find((t) => t.id === e.task.id)
+        if (task) task.status = e.task.status
+        else turn.tasks.push(e.task)
+        break
+      }
+      case 'permission':
+        s.permissions.push(e.request)
+        break
+      case 'resolved':
+        s.permissions = s.permissions.filter((p) => p.id !== e.id)
+        break
+      case 'usage':
+        s.tokens = e.tokens
+        if (turn && e.output) turn.outputTokens = (turn.outputTokens ?? 0) + e.output
+        break
+      case 'thinking':
+        s.thinking = e.active
+        break
+      case 'changes':
+        s.changes = e.files
+        break
+      case 'finished':
+        if (turn && s.startedAt) turn.elapsedMs = Math.max(0, Date.now() - s.startedAt)
+        if (turn && (e.interrupted || e.error)) {
+          turn.interrupted = true
+          for (const task of turn.tasks) if (task.status === 'running') task.status = 'failed'
+        }
+        s.startedAt = undefined
+        s.thinking = false
+        s.busy = false
+        s.error = e.error
+        s.permissions = []
+        this.deciding.clear()
+        break
+    }
+    this.publish()
+  }
+
+  async dispatch(action: Action) {
+    const s = this.state
+    try {
+      if (action.type === 'lang') {
+        if (action.value === 'es' || action.value === 'en') s.lang = action.value
+      } else if (action.type === 'reply') {
+        if (s.permissions[0]?.id !== action.id || this.deciding.has(action.id)) return
+        this.deciding.add(action.id)
+        try {
+          await this.engine.reply(action.id, action.allow === true)
+        } catch (error) {
+          this.deciding.delete(action.id)
+          throw error
+        }
+      } else if (action.type === 'cancel') {
+        if (s.busy) await this.engine.cancel()
+      } else if (this.ready && !s.busy && !this.resetInProgress) {
+        switch (action.type) {
+          case 'mcp':
+            if (s.services.some((m) => m.name === action.server))
+              await this.engine.setMcp?.(action.server, action.connect)
+            break
+          case 'auth':
+            if (!this.engine.connect || s.authBusy || !s.connections.some((c) => c.id === action.id))
+              return
+            if (
+              action.secret !== undefined &&
+              (!s.auth || s.auth.id !== action.id || s.auth.kind === 'browser')
+            )
+              return
+            s.authBusy = true
+            s.connected = undefined
+            s.error = undefined
+            this.publish()
+            try {
+              await this.engine.connect(action.id, action.secret)
+            } catch {
+              this.receive({ type: 'auth', error: true })
+            } finally {
+              s.authBusy = false
+            }
+            break
+          case 'cancelAuth':
+            await this.engine.cancelAuth?.()
+            s.auth = undefined
+            s.authBusy = false
+            break
+          case 'agent':
+            s.agent = s.agents.find((a) => a.id === action.value) ?? s.agent
+            break
+          case 'mode':
+            if (action.value === 'agent' || action.value === 'plan' || action.value === 'ask')
+              s.mode = action.value
+            break
+          case 'model': {
+            const model = s.models.find((m) => keyOf(m) === action.value)
+            if (model) {
+              s.model = model
+              this.preferred = keyOf(model)
+              this.previousModel = model
+              s.error = undefined
+            }
+            break
+          }
+          case 'reset':
+            this.resetInProgress = true
+            try {
+              await this.engine.reset()
+            } finally {
+              this.resetInProgress = false
+            }
+            Object.assign(s, { history: [], changes: [], permissions: [], tokens: 0, error: undefined })
+            this.reference = undefined
+            break
+          case 'send': {
+            const text = safeText(action.text).trim()
+            if (!text || !s.model || !s.agent || text.length > 64000) return
+            const skill = s.skills.find((sk) => sk.id === action.skill)
+            if (action.skill && !skill) return
+            s.error = undefined
+            s.busy = true
+            s.startedAt = Date.now()
+            s.updatedAt = s.startedAt
+            s.draft = ''
+            s.history.push({
+              prompt: text,
+              agent: s.mode === 'plan' ? 'Plan' : s.agent.name,
+              model: s.model,
+              text: '',
+              tasks: [],
+            })
+            this.publish()
+            try {
+              await this.engine.send({
+                text,
+                model: s.model,
+                mode: s.mode,
+                agent: s.agent,
+                skill,
+                language: s.lang,
+              })
+            } catch (error) {
+              this.receive({ type: 'finished', error: message(error) })
+            }
+          }
+        }
+      }
+    } catch (error) {
+      s.error = message(error)
+    }
+    this.publish()
+  }
+  close() {
+    this.listeners.clear()
+    return this.engine.close()
+  }
+}

@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Binary Coffee · bncf</title>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="icon" href="/brand.png" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true">
+      <defs>
+        <symbol id="copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="13" height="13" rx="2.5" />
+          <path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9a1.5 1.5 0 0 0 1.5 1.5H5" />
+        </symbol>
+        <symbol id="markdown" viewBox="0 0 24 24">
+          <rect x="1" y="5" width="22" height="14" rx="2" />
+          <path d="M5 15V9l3.5 4L12 9v6m5.5-6v6m-2.5-2.5 2.5 2.5 2.5-2.5" />
+        </symbol>
+        <symbol id="preview" viewBox="0 0 24 24">
+          <path d="M2 12Q12-3 22 12Q12 27 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </symbol>
+        <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6" /></symbol>
+        <symbol id="pull" viewBox="0 0 24 24">
+          <circle cx="6" cy="5" r="2.6" />
+          <circle cx="6" cy="19" r="2.6" />
+          <circle cx="18" cy="19" r="2.6" />
+          <path d="M6 8v8m12 0V9q0-4-4-4h-2m3-3-3 3 3 3" />
+        </symbol>
+        <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 16h6v-6M4 4l6 6m4 4 6 6" /></symbol>
+        <symbol id="shrink" viewBox="0 0 24 24"><path d="M10 4v6H4m16 4h-6v6M4 4l6 6m4 4 6 6" /></symbol>
+        <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+        <symbol id="branch" viewBox="0 0 24 24">
+          <circle cx="6" cy="18" r="2.6" />
+          <circle cx="18" cy="5" r="2.6" />
+          <path d="M6 3v12m12-7c0 7-12 3-12 8" />
+        </symbol>
+        <symbol id="panel" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M15 4v16" />
+        </symbol>
+        <symbol id="search" viewBox="0 0 24 24">
+          <circle cx="10" cy="10" r="7" />
+          <path d="m15 15 6 6" />
+        </symbol>
+        <symbol id="sun" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 1v3m0 16v3M4 4l2 2m12 12 2 2M1 12h3m16 0h3M4 20l2-2M18 6l2-2" />
+        </symbol>
+        <symbol id="send" viewBox="0 0 24 24"><path d="M20 5v10H4m5-5-5 5 5 5" /></symbol>
+        <symbol id="undo" viewBox="0 0 24 24"><path d="M3 4v6h6M4 10a8 8 0 1 1 2 8" /></symbol>
+        <symbol id="icon-custom" viewBox="0 0 24 24">
+          <path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10" />
+        </symbol>
+        <symbol id="file" viewBox="0 0 24 24">
+          <path d="M5 2h9l5 5v15H5zM14 2v6h5m-11 5h8m-8 4h6" />
+        </symbol>
+        <symbol id="shield" viewBox="0 0 24 24">
+          <path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6" />
+        </symbol>
+      </defs>
+    </svg>
+    <div class="frame">
+      <div class="terminal" id="shell">
+        <header class="top">
+          <h1 class="logo flex strong" aria-label="Binary Coffee" title="Binary Coffee · bncf">
+            <span class="brand-mark" aria-hidden="true"></span><span class="wide">Binary Coffee</span
+            ><span class="short">bncf</span>
+          </h1>
+          <div class="sep wide"></div>
+          <span class="wide" id="workspace"></span
+          ><span class="flex wide"
+            ><svg><use href="#branch" /></svg><span id="branchName"></span
+          ></span>
+          <div class="space"></div>
+          <button
+            data-action="commands"
+            title="Comandos (Ctrl+P)"
+            data-en-title="Commands (Ctrl+P)"
+            aria-label="Comandos"
+            data-en-label="Commands"
+          >
+            <svg><use href="#search" /></svg
+            ><span class="wide"><span data-en="Commands">Comandos</span></span
+            ><kbd>Ctrl P</kbd>
+          </button>
+          <div class="flex icons">
+            <button
+              data-action="theme"
+              title="Cambiar tema"
+              data-en-title="Switch theme"
+              aria-label="Cambiar tema"
+              data-en-label="Switch theme"
+            >
+              <svg><use href="#sun" /></svg>
+            </button>
+            <button
+              id="toggle"
+              data-action="panel"
+              title="Panel de sesión"
+              data-en-title="Session panel"
+              aria-label="Panel de sesión"
+              data-en-label="Session panel"
+              aria-controls="info"
+            >
+              <svg><use href="#panel" /></svg>
+            </button>
+          </div>
+          <span class="sep lang-sep" aria-hidden="true"></span>
+          <div class="languages" role="group" aria-label="Idioma" data-en-label="Language">
+            <button
+              type="button"
+              lang="es"
+              data-lang="es"
+              title="Español"
+              aria-label="Español"
+              aria-pressed="true"
+            >
+              ES
+            </button>
+            <span aria-hidden="true" class="slash">/</span>
+            <button
+              type="button"
+              lang="en"
+              data-lang="en"
+              title="English"
+              aria-label="English"
+              aria-pressed="false"
+            >
+              EN
+            </button>
+          </div>
+        </header>
+        <div class="content">
+          <main>
+            <nav id="tabbar" aria-label="Pestañas" data-en-label="Tabs">
+              <div
+                id="tabs"
+                role="tablist"
+                aria-label="Sesiones abiertas"
+                data-en-label="Open sessions"
+              ></div>
+              <button
+                class="plus"
+                data-action="new"
+                aria-label="Nueva sesión"
+                data-en-label="New session"
+                title="Nueva sesión (Alt+N)"
+                data-en-title="New session (Alt+N)"
+              >
+                +
+              </button>
+            </nav>
+            <div id="log" role="tabpanel" aria-live="polite" tabindex="0"></div>
+            <div id="activity" hidden>
+              <span class="cup" aria-hidden="true"><span class="brand-mark"></span></span>
+              <span id="phase" role="status"></span>
+              <span id="metrics" class="muted"></span>
+            </div>
+            <div class="composer">
+              <div class="entry">
+                <span class="cup" aria-hidden="true"><span class="brand-mark"></span></span
+                ><textarea
+                  id="prompt"
+                  rows="1"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="Escribe una instrucción o usa / para explorar"
+                  data-en-placeholder="Type a message or use / to explore"
+                  aria-label="Instrucción"
+                  data-en-label="Prompt"
+                ></textarea
+                ><button
+                  data-action="submit"
+                  title="Enviar (Enter)"
+                  data-en-title="Send (Enter)"
+                  aria-label="Enviar"
+                  data-en-label="Send"
+                >
+                  <svg><use href="#send" /></svg>
+                </button>
+              </div>
+              <div class="settings">
+                <button
+                  class="mode"
+                  data-action="mode"
+                  title="Cambiar modo (Shift+Tab)"
+                  data-en-title="Change mode (Shift+Tab)"
+                >
+                  <span id="mode">Agente</span> ▾
+                </button>
+                <span class="quiet">/</span><button data-action="agents" id="agent"></button>
+                <span class="space wide"></span>
+                <button
+                  data-action="models"
+                  title="Modelo y conexión"
+                  data-en-title="Model and connection"
+                >
+                  <span id="modelName" class="identity"></span><span class="muted">▾</span>
+                </button>
+                <button
+                  data-action="connect"
+                  class="accent"
+                  id="billing"
+                  title="Cambiar conexión"
+                  data-en-title="Change connection"
+                ></button>
+              </div>
+            </div>
+            <div class="lower">
+              <button data-action="commands">
+                <kbd>/</kbd> <span data-en="commands">comandos</span>
+              </button>
+              <button data-action="files"><kbd>@</kbd> <span data-en="files">archivos</span></button>
+              <button data-action="cycle" class="wide">
+                <kbd>Shift Tab</kbd> <span data-en="mode">modo</span>
+              </button>
+              <div class="space"></div>
+              <button data-action="permissions" aria-label="Permisos" data-en-label="Permissions">
+                <svg><use href="#shield" /></svg><span id="perms">Pedir permiso</span>
+              </button>
+            </div>
+          </main>
+          <div id="shade" data-action="panel"></div>
+          <aside id="info" aria-label="Detalles de la sesión" data-en-label="Session details">
+            <div id="overview"></div>
+            <section class="sessions">
+              <h2 class="flex">
+                <button id="boardTitle" data-action="sessions" data-en="Sessions">Sesiones</button
+                ><span id="sessionCount" class="muted"></span><span class="space"></span>
+                <button
+                  id="boardToggle"
+                  data-action="sessions"
+                  aria-controls="sessionList"
+                  aria-expanded="false"
+                >
+                  <svg><use href="#expand" /></svg>
+                </button>
+                <button
+                  class="plus"
+                  data-action="new"
+                  aria-label="Nueva sesión"
+                  data-en-label="New session"
+                  title="Nueva sesión (Alt+N)"
+                  data-en-title="New session (Alt+N)"
+                >
+                  +
+                </button>
+              </h2>
+              <input
+                id="boardFilter"
+                type="search"
+                autocomplete="off"
+                aria-label="Buscar sesiones"
+                data-en-label="Search sessions"
+                placeholder="Buscar sesiones o PR…"
+                data-en-placeholder="Find a session or PR…"
+                hidden
+              />
+              <div id="sessionList"></div>
+            </section>
+          </aside>
+        </div>
+      </div>
+      <footer>
+        <b id="engine"></b> · <span id="status"></span><span class="space"></span
+        ><button data-action="new">
+          <svg><use href="#undo" /></svg><span data-en="New session">Nueva sesión</span>
+        </button>
+      </footer>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <dialog id="picker" aria-labelledby="pickerTitle">
+      <div class="d-head flex">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h2 id="pickerTitle"></h2>
+        <span class="space"></span
+        ><button id="close" aria-label="Cerrar" data-en-label="Close">Esc &nbsp; ×</button>
+      </div>
+      <p id="hint" role="status"></p>
+      <input
+        id="query"
+        type="text"
+        aria-label="Filtrar opciones"
+        data-en-label="Filter options"
+        placeholder="Filtrar…"
+        data-en-placeholder="Filter…"
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <div id="options"></div>
+      <div class="d-footer">
+        <span data-en="↑↓ select &nbsp; ↵ confirm &nbsp; Esc back"
+          >↑↓ elegir &nbsp; ↵ confirmar &nbsp; Esc volver</span
+        >
+      </div>
+    </dialog>
+  </body>
+</html>

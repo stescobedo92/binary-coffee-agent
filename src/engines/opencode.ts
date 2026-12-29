@@ -1,0 +1,492 @@
+import { mkdir } from 'node:fs/promises'
+import { appHome, projectKey, projectRoot } from '../storage/project'
+import { join } from 'node:path'
+import type { OpenCode, OpenCodeEvent } from '@opencode/sdk'
+import {
+  allowed,
+  message,
+  safeText,
+  type Change,
+  type Emit,
+  type Engine,
+  type Mode,
+  type Prompt,
+} from '../core/engine'
+import { identity } from '../core/identity'
+import { Accounts } from './accounts'
+import { loadMcp } from './mcp'
+
+export interface OpenOptions {
+  directory: string
+  home?: string
+  personalMcp?: string
+  trustProject?: boolean
+  // An isolated host for integration tests. No real accounts or external requests.
+  isolated?: { config: Record<string, unknown>; origin: string; persistent?: boolean }
+}
+
+const rules = ['xai', 'x-ai', 'x.ai'].flatMap((resource) =>
+  ['provider.use', 'integration.use'].map((action) => ({ action, resource, effect: 'deny' })),
+)
+
+export function permissions(mode: Mode) {
+  const effect = mode === 'agent' ? ('ask' as const) : ('deny' as const)
+  const rules = [{ action: '*', resource: '*', effect }]
+  if (mode === 'plan') rules.push({ action: 'read', resource: '*', effect: 'ask' })
+  return rules
+}
+
+export async function host(options: OpenOptions, servers?: Record<string, unknown>) {
+  const { OpenCode } = await import('@opencode/sdk')
+  const home = options.home ?? appHome()
+  const isolated = options.isolated
+  const memory = isolated && !isolated.persistent
+  if (!memory) await mkdir(home, { recursive: true, mode: 0o700 })
+  return OpenCode.create({
+    database: { path: memory ? ':memory:' : join(home, 'sessions.db') },
+    config: {
+      project: options.trustProject === true,
+      claude: false,
+      directory: home,
+      content: JSON.stringify({
+        ...isolated?.config,
+        ...(servers && Object.keys(servers).length ? { mcp: { servers } } : {}),
+        policies: rules,
+      }),
+    },
+    instructions: { claude: false },
+    models: { fetch: false },
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (
+        /(^|\.)(x\.ai|xai\.com|grok\.com)$/i.test(url.hostname) ||
+        (isolated && url.origin !== isolated.origin)
+      )
+        throw Error('Blocked provider')
+      return fetch(input, init)
+    },
+  })
+}
+
+// One SDK host per CLI, one OpenCode session and event filter per conversation.
+class SharedHost {
+  private users = 0
+  private client?: Promise<OpenCode.Interface>
+  configWarnings: string[] = []
+  constructor(private options: OpenOptions) {}
+  private async start() {
+    const { home, isolated, personalMcp, trustProject, directory } = this.options
+    const { servers, failed } = await loadMcp(
+      home ?? appHome(),
+      isolated ? undefined : personalMcp,
+      trustProject ? projectRoot(directory) : undefined,
+    )
+    this.configWarnings = failed
+    return host(this.options, servers)
+  }
+  acquire() {
+    this.users++
+    return (this.client ??= this.start())
+  }
+  async release() {
+    if (--this.users === 0) await (await this.client)?.close()
+  }
+}
+
+export class OpenCodeEngine implements Engine {
+  readonly name = 'OpenCode'
+  private sdk!: OpenCode.Interface
+  private emit!: Emit
+  private abort = new AbortController()
+  private session?: string
+  private current?: Prompt
+  private accounts?: Accounts
+  private timer?: ReturnType<typeof setTimeout>
+  private revision = 0
+  private initializing = true
+  private refreshPending = false
+  private pending = new Map<string, string>()
+  private proposals = new Map<string, Change[]>()
+  private applied = new Map<string, Change>()
+  private children = new Set<string>()
+  private running = false
+  private get location() {
+    return { directory: this.options.directory }
+  }
+
+  constructor(
+    private options: OpenOptions,
+    private pool = new SharedHost(options),
+  ) {}
+  fork() {
+    return new OpenCodeEngine(this.options, this.pool)
+  }
+
+  async open(emit: Emit, reference?: string) {
+    this.emit = emit
+    this.sdk = await this.pool.acquire()
+    if (this.abort.signal.aborted) return this.pool.release()
+    if (this.pool.configWarnings.length)
+      this.emit({ type: 'warning', message: 'MCP · ' + this.pool.configWarnings.join(', ') })
+    this.accounts = new Accounts(this.sdk, this.location, emit, () => this.discover())
+    const events = this.sdk.events.subscribe({ signal: this.abort.signal })
+    void (async () => {
+      for await (const event of events) {
+        if (this.abort.signal.aborted) break
+        this.handle(event)
+      }
+    })().catch((error) => {
+      if (!this.abort.signal.aborted) this.fail(error)
+    })
+    try {
+      await this.discover(this.abort.signal)
+    } finally {
+      this.initializing = false
+      if (this.refreshPending && !this.abort.signal.aborted) this.schedule()
+    }
+    if (reference) {
+      const saved = await this.sdk.sessions.get({ sessionID: reference })
+      if (
+        projectKey(projectRoot(saved.location.directory)) !==
+        projectKey(projectRoot(this.options.directory))
+      )
+        throw Error('La conversación pertenece a otro proyecto.')
+      this.session = saved.id
+    }
+  }
+
+  private schedule() {
+    if (this.initializing) {
+      this.refreshPending = true
+      return
+    }
+    clearTimeout(this.timer)
+    this.timer = setTimeout(
+      () => this.discover().catch((error) => this.emit({ type: 'warning', message: message(error) })),
+      150,
+    )
+  }
+
+  private async discover(startup?: AbortSignal) {
+    const rev = ++this.revision
+    const args = { location: this.location }
+    let [models, providers, agents, skills, servers] = await Promise.all([
+      this.sdk.model.list(args),
+      this.sdk.provider.list(args),
+      this.sdk.agent.list(args),
+      this.sdk.skill.list(args),
+      this.sdk.mcp.list(args),
+      this.accounts?.list(startup),
+    ])
+    // Integration discovery and model discovery are asynchronous. Do not mark
+    // a restored session ready while its subscribed catalog is still empty.
+    for (let attempt = 0; startup && !startup.aborted && attempt < 24; attempt++) {
+      // The SDK can publish a credential update between the first integration
+      // listing and the first enabled model. Read the matching account state.
+      if (this.refreshPending || attempt > 0) await this.accounts?.list()
+      const waiting =
+        this.accounts?.usesChatGPT &&
+        (!providers.data.some((x) => x.id === 'openai') ||
+          !models.data.some((x) => x.enabled && x.providerID === 'openai'))
+      if (!waiting && models.data.length && agents.data.length) break
+      await Bun.sleep(100)
+      if (startup.aborted) return
+      ;[models, providers, agents] = await Promise.all([
+        this.sdk.model.list(args),
+        this.sdk.provider.list(args),
+        this.sdk.agent.list(args),
+      ])
+    }
+    if (rev !== this.revision || this.abort.signal.aborted) return
+    const labels = new Map(
+      providers.data
+        .filter((p) => allowed(p.id, p.canonical, p.integrationID, p.name))
+        .map((p) => [p.id, safeText(p.name)]),
+    )
+    this.emit({
+      type: 'catalog',
+      catalog: {
+        models: models.data
+          .filter(
+            (m) =>
+              m.enabled &&
+              (!m.type || m.type === 'chat') &&
+              m.status !== 'deprecated' &&
+              labels.has(m.providerID) &&
+              allowed(m.id, m.modelID, m.name, m.family, m.canonical, m.providerID) &&
+              m.id === safeText(m.id) &&
+              m.providerID === safeText(m.providerID),
+          )
+          .map((m) => ({
+            id: m.id,
+            provider: m.providerID,
+            label: labels.get(m.providerID)!,
+            context: m.limit.context,
+            icon: identity(m.id, m.providerID, m.family),
+          }))
+          .sort((a, b) => a.provider.localeCompare(b.provider)),
+        agents: agents.data
+          .filter(
+            (a) =>
+              a.mode !== 'subagent' &&
+              a.id !== 'plan' &&
+              !a.hidden &&
+              allowed(a.model?.providerID, a.model?.id),
+          )
+          .map((a) => ({
+            id: a.id,
+            name: a.id === 'build' ? 'Developer' : safeText(a.name),
+            description: safeText(a.description ?? ''),
+          })),
+        services: servers.data
+          .map((s) => ({ name: safeText(s.name), status: s.status.status }))
+          .sort(
+            (a, b) =>
+              Number(b.status === 'connected') - Number(a.status === 'connected') ||
+              a.name.localeCompare(b.name),
+          ),
+        skills: skills.data.map((s) => ({
+          id: s.id,
+          name: safeText(s.name),
+          description: safeText(s.description ?? ''),
+        })),
+      },
+    })
+  }
+
+  async send(p: Prompt) {
+    if (this.running || !allowed(p.model.id, p.model.provider)) throw Error('Model unavailable')
+    this.running = true
+    try {
+      const model = { id: p.model.id, providerID: p.model.provider }
+      const agent = p.mode === 'plan' ? 'plan' : p.agent.id
+      if (!this.session) {
+        const session = await this.sdk.sessions.create({
+          location: this.location,
+          model,
+          agent,
+          permissions: permissions(p.mode),
+        })
+        this.session = session.id
+        this.emit({ type: 'reference', id: session.id })
+      } else {
+        const sessionID = this.session
+        await this.sdk.sessions.update({ sessionID, permissions: permissions(p.mode) })
+        if (this.current?.agent.id !== p.agent.id || this.current?.mode !== p.mode)
+          await this.sdk.sessions.switchAgent({ sessionID, agent })
+        await this.sdk.sessions.switchModel({ sessionID, model })
+      }
+      if (this.current?.language !== p.language) {
+        await this.sdk.experimental.session.instructions.entry.put({
+          sessionID: this.session,
+          key: 'bncf.language',
+          value:
+            'Write all user-facing replies, progress updates, plans and explanations in ' +
+            (p.language === 'es' ? 'Spanish' : 'English') +
+            ' unless the user explicitly asks for a different language. Preserve identifiers, commands and quoted source text.',
+        })
+      }
+      this.current = p
+      await this.sdk.sessions.prompt({
+        sessionID: this.session,
+        text: p.text,
+        skills: p.skill ? [{ id: p.skill.id }] : undefined,
+      })
+    } catch (error) {
+      this.running = false
+      throw error
+    }
+  }
+
+  private handle(e: OpenCodeEvent) {
+    switch (e.type) {
+      case 'model.updated':
+      case 'credential.updated':
+      case 'integration.updated':
+      case 'provider.updated':
+      case 'skill.updated':
+      case 'mcp.status.changed':
+      case 'agent.updated':
+        this.schedule()
+        return
+      case 'session.created':
+        if (
+          this.session &&
+          (e.data.parentID === this.session || this.children.has(e.data.parentID ?? ''))
+        )
+          this.children.add(e.data.sessionID)
+        return
+    }
+    if (!this.session || !this.running) return
+    if (e.type === 'form.created' && e.data.form.sessionID === this.session) {
+      void this.cancel().catch((error) => this.fail(error))
+      this.fail('OpenCode · ' + e.data.form.title + ' · Unsupported form')
+      return
+    }
+    if (!('data' in e) || !e.data || typeof e.data !== 'object' || !('sessionID' in e.data)) return
+    if (e.data.sessionID !== this.session && !this.children.has(String(e.data.sessionID))) return
+    if (e.type === 'permission.asked') {
+      const { id, sessionID, action, resources, message: note, metadata } = e.data
+      this.pending.set(id, sessionID)
+      const files = Array.isArray(metadata?.files)
+        ? metadata.files.flatMap((f) => {
+            if (typeof f?.file !== 'string' || typeof f.patch !== 'string') return []
+            return [
+              {
+                file: safeText(f.file),
+                patch: safeText(f.patch),
+                additions: Number(f.additions) || 0,
+                deletions: Number(f.deletions) || 0,
+              },
+            ]
+          })
+        : []
+      if (files.length && e.data.source && sessionID === this.session)
+        this.proposals.set(e.data.source.id, files)
+      const details = [note, ...resources, metadata?.command, files.length ? undefined : metadata?.diff]
+        .filter((v) => typeof v === 'string')
+        .join('\n')
+      this.emit({
+        type: 'permission',
+        request: { id, action: safeText(action), details: safeText(details), files },
+      })
+      return
+    }
+    if (e.type === 'permission.replied') {
+      this.pending.delete(e.data.requestID)
+      this.emit({ type: 'resolved', id: e.data.requestID })
+      return
+    }
+    if (e.data.sessionID !== this.session) return
+    switch (e.type) {
+      case 'session.reasoning.started':
+      case 'session.reasoning.ended':
+        this.emit({ type: 'thinking', active: e.type === 'session.reasoning.started' })
+        break
+      case 'session.text.delta':
+        this.emit({ type: 'delta', text: safeText(e.data.delta) })
+        break
+      case 'session.tool.input.started':
+        this.emit({
+          type: 'task',
+          task: { id: e.data.id, name: safeText(e.data.name), status: 'running' },
+        })
+        break
+      case 'session.tool.success':
+      case 'session.tool.failed':
+        if (e.type === 'session.tool.success') {
+          for (const f of this.proposals.get(e.data.id) ?? []) this.applied.set(f.file, f)
+        }
+        this.proposals.delete(e.data.id)
+        this.emit({
+          type: 'task',
+          task: {
+            id: e.data.id,
+            name: '',
+            status: e.type === 'session.tool.success' ? 'done' : 'failed',
+          },
+        })
+        break
+      case 'session.step.ended': {
+        const t = e.data.tokens
+        if (t)
+          this.emit({
+            type: 'usage',
+            tokens: t.input + t.output + t.cache.read + t.cache.write,
+            output: t.output,
+          })
+        break
+      }
+      case 'session.execution.failed':
+        this.fail(e.data.error.message)
+        break
+      case 'session.execution.interrupted':
+      case 'session.execution.succeeded':
+        void this.finish(this.session, e.type === 'session.execution.interrupted')
+        break
+    }
+  }
+
+  private fail(error: unknown) {
+    this.pending.clear()
+    this.proposals.clear()
+    this.running = false
+    this.emit({ type: 'finished', error: message(error) })
+  }
+
+  private async finish(sessionID: string, interrupted: boolean) {
+    // Snapshotless projects can still display edits confirmed by the tool.
+    let changes = [...this.applied.values()]
+    try {
+      const files = await this.sdk.sessions.diff({ sessionID })
+      if (files.length)
+        changes = files.map((f) => ({
+          file: safeText(f.file),
+          patch: safeText(f.patch),
+          additions: f.additions,
+          deletions: f.deletions,
+        }))
+    } catch {
+      /* Snapshot support is optional for the workspace. */
+    }
+    if (this.session === sessionID) {
+      this.emit({ type: 'changes', files: changes })
+      this.pending.clear()
+      this.proposals.clear()
+      this.running = false
+      this.emit({ type: 'finished', interrupted })
+    }
+  }
+
+  async setMcp(server: string, connect: boolean) {
+    const mcp = this.sdk.experimental.mcp
+    const args = { server, location: this.location }
+    try {
+      if (connect) await mcp.connect(args)
+      else await mcp.disconnect(args)
+    } catch {
+      // Raw SDK errors may contain remote endpoint URLs or local command arguments.
+      this.emit({ type: 'warning', message: 'MCP · ' + server + ' · ✕' })
+    } finally {
+      await this.discover()
+    }
+  }
+
+  async connect(id: string, secret?: string) {
+    if (!this.accounts) throw Error('Still loading')
+    await this.accounts.connect(id, secret)
+  }
+  async cancelAuth() {
+    await this.accounts?.cancel()
+  }
+  async reply(requestID: string, allow: boolean) {
+    const sessionID = this.pending.get(requestID)
+    if (!sessionID) throw Error('Expired permission')
+    await this.sdk.permission.reply({ sessionID, requestID, decision: allow ? 'once' : 'reject' })
+  }
+  async cancel() {
+    if (this.session && this.running) await this.sdk.sessions.interrupt({ sessionID: this.session })
+  }
+  async reset() {
+    if (this.running) throw Error('Session busy')
+    this.session = undefined
+    this.current = undefined
+    this.proposals.clear()
+    this.applied.clear()
+    this.children.clear()
+    this.pending.clear()
+  }
+  async close() {
+    if (this.abort.signal.aborted) return
+    this.abort.abort()
+    clearTimeout(this.timer)
+    if (this.sdk) {
+      try {
+        await this.cancelAuth()
+        await this.cancel()
+      } finally {
+        await this.pool.release()
+      }
+    }
+  }
+}

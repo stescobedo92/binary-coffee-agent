@@ -1,0 +1,1331 @@
+import { markdown, type Run, type Block } from '../ui/markdown'
+import { highlight, type CodeBlock } from '../ui/code'
+import { ago, checkLabel, grouped, groupLabel, groupOf } from '../core/review'
+import { localizedView } from '../engines/demo'
+import { lines, splitRows, type SplitLine } from '../ui/diff'
+import { connect } from './transport'
+import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from '../core/workspace'
+import type { Change, Model } from '../core/engine'
+import {
+  activity,
+  agentLabel,
+  duration,
+  statusLabel,
+  menu,
+  accountLabel,
+  subscriptionStatus,
+  filter,
+  initialChoice,
+  isMenu,
+  nextMode,
+  modeName,
+  percent,
+  short,
+  parse,
+  tr,
+  type Choice,
+  type Menu,
+} from '../ui/menu'
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const input = el<HTMLTextAreaElement>('prompt')
+const dialog = el<HTMLDialogElement>('picker')
+const query = el<HTMLInputElement>('query')
+const log = el('log')
+const shell = el('shell')
+const small = matchMedia('(max-width:960px)')
+const transport = connect()
+let state: ViewState
+const credentials = node('div', 'auth')
+const privateInput = node('input')
+privateInput.type = 'password'
+privateInput.id = 'credential'
+privateInput.autocomplete = 'new-password'
+privateInput.maxLength = 8192
+privateInput.spellcheck = false
+const authorise = node('a', 'primary')
+authorise.target = '_blank'
+authorise.rel = 'noopener noreferrer'
+const confirm = node('button', 'primary')
+const cancel = node('button', 'muted')
+const authRow = node('div', 'flex', authorise, confirm, cancel)
+const authStatus = node('small', 'auth-status')
+authStatus.setAttribute('role', 'status')
+const manualLink = node('input')
+manualLink.readOnly = true
+manualLink.onfocus = () => manualLink.select()
+const manualTitle = node('summary')
+const manual = node('details', 'manual-link', manualTitle, manualLink)
+credentials.append(privateInput, authRow, authStatus, manual)
+function notifyAuth(text = '', error = false) {
+  authStatus.textContent = text
+  authStatus.classList.toggle('neg', error)
+  privateInput.setAttribute('aria-invalid', String(error))
+}
+authorise.onclick = () => {
+  notifyAuth(
+    t(
+      'Esperando autorización en el navegador. Si no se abre, pulsa el botón de nuevo.',
+      'Waiting for browser authorization. If it did not open, press the button again.',
+    ),
+  )
+}
+privateInput.oninput = () => notifyAuth()
+credentials.hidden = true
+el('options').before(credentials)
+let lastAuth = ''
+let authPending = false
+async function requestAuth(action: Extract<TabAction, { type: 'auth' }>) {
+  if (authPending || state.authBusy) return
+  authPending = true
+  try {
+    await sync(action)
+  } finally {
+    authPending = false
+  }
+}
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+async function saveDraft() {
+  clearTimeout(draftTimer)
+  if (!state || state.loading || state.busy || state.draft === input.value) return
+  const text = input.value
+  const source = state.active
+  await transport.snapshot(rev, source, { type: 'draft', text })
+  if (state.active === source) state.draft = text
+}
+input.addEventListener('input', () => {
+  clearTimeout(draftTimer)
+  draftTimer = setTimeout(() => void saveDraft().catch(() => {}), 130)
+})
+window.addEventListener('pagehide', () => {
+  void saveDraft().catch(() => {})
+})
+// The graphical terminal requests a final draft flush before releasing the renderer.
+document.addEventListener('bncf-flush', () => {
+  void saveDraft().finally(() => document.dispatchEvent(new Event('bncf-saved')))
+})
+function drawAuth() {
+  const challenge = state.auth
+  const active = !!challenge && current === 'connect'
+  credentials.hidden = !active
+  dialog.querySelector<HTMLElement>('.d-footer')!.hidden = active
+  query.hidden = active
+  el('options').hidden = active
+  if (!active) {
+    privateInput.value = ''
+    authorise.removeAttribute('href')
+    manualLink.value = ''
+    manual.open = false
+    if (lastAuth) query.focus()
+    lastAuth = ''
+    return
+  }
+  const needsInput = challenge.kind !== 'browser'
+  authorise.hidden = !challenge.url
+  if (challenge.url) authorise.href = challenge.url
+  else authorise.removeAttribute('href')
+  manual.hidden = !challenge.url
+  manualTitle.textContent = t('Ver enlace de autorización', 'Show authorization link')
+  manualLink.setAttribute('aria-label', manualTitle.textContent)
+  if (manualLink.value !== challenge.url) manualLink.value = challenge.url ?? ''
+  authorise.textContent = state.browser
+    ? t('Volver a abrir el navegador', 'Open browser again')
+    : t('Iniciar sesión en el navegador', 'Sign in with browser')
+  confirm.textContent = t('Conectar', 'Connect')
+  cancel.textContent = t('Cancelar', 'Cancel')
+  confirm.hidden = !needsInput
+  confirm.disabled = !!state.authBusy
+  privateInput.hidden = !needsInput
+  privateInput.placeholder =
+    challenge.kind === 'key'
+      ? t('Clave API', 'API key')
+      : t('Código de autorización', 'Authorization code')
+  privateInput.setAttribute('aria-label', privateInput.placeholder)
+  if (lastAuth !== challenge.id) {
+    lastAuth = challenge.id
+    notifyAuth()
+    privateInput.value = ''
+    if (needsInput) privateInput.focus()
+    else authorise.focus()
+  }
+  if (challenge.url && state.browser) {
+    if (state.browser === 'failed') {
+      manual.open = true
+      notifyAuth(
+        t(
+          'Copia el enlace en tu navegador. No lo compartas.',
+          'Copy the link into your browser. Do not share it.',
+        ),
+        true,
+      )
+    } else if (state.browser === 'sent')
+      notifyAuth(t('Esperando autorización en el navegador…', 'Waiting for browser authorization…'))
+    else notifyAuth()
+  }
+}
+confirm.onclick = () => {
+  if (!state.auth || state.authBusy || authPending) return
+  if (!privateInput.value.trim()) {
+    notifyAuth(
+      state.auth.kind === 'key'
+        ? t('Introduce la clave API para conectar.', 'Enter the API key to connect.')
+        : t('Introduce el código de autorización.', 'Enter the authorization code.'),
+      true,
+    )
+    privateInput.focus()
+    return
+  }
+  notifyAuth(t('Conectando…', 'Connecting…'))
+  const secret = privateInput.value
+  privateInput.value = ''
+  void requestAuth({ type: 'auth', id: state.auth.id, secret })
+}
+cancel.onclick = () => {
+  privateInput.value = ''
+  void sync({ type: 'cancelAuth' })
+}
+const offsets = new Map<string, number>()
+const collapsed = new Set<string>()
+const foldedCode = new Set<string>()
+let files: string[] = []
+let rev = -1
+let expanded = true
+let current: Menu = 'commands'
+let index = 0
+let sending = false
+let pending = false
+
+type Child = Node | string
+function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...children: Child[]) {
+  const item = document.createElement(tag)
+  if (cls) item.className = cls
+  item.append(...children)
+  return item
+}
+const span = (cls: string, ...children: Child[]) => node('span', cls, ...children)
+const space = () => span('space')
+function button(action: string, cls: string, ...children: Child[]) {
+  const b = node('button', cls, ...children)
+  b.dataset.action = action
+  return b
+}
+const t = (es: string, en: string) => tr(state)(es, en)
+function icon(id: string) {
+  const img = node('img', 'provider-icon ' + id)
+  img.alt = ''
+  img.src = transport.icon(id, document.body.classList.contains('light'))
+  return img
+}
+const identity = (m: Model) => span('identity', icon(m.icon), m.id)
+const stats = (f: Pick<Change, 'additions' | 'deletions'>) => [
+  span('pos', '+' + f.additions),
+  span('neg', '−' + f.deletions),
+]
+
+const translations = Array.from(
+  document.querySelectorAll<HTMLElement>(
+    '[data-en],[data-en-label],[data-en-title],[data-en-placeholder]',
+  ),
+).map((e) => ({
+  e,
+  text: e.textContent ?? '',
+  title: e.title,
+  label: e.getAttribute('aria-label') ?? '',
+  placeholder: e.getAttribute('placeholder') ?? '',
+}))
+function translate() {
+  document.documentElement.lang = state.lang
+  for (const { e, text, title, label, placeholder } of translations) {
+    if (e.dataset.en) e.textContent = t(text, e.dataset.en)
+    if (e.dataset.enTitle) e.title = t(title, e.dataset.enTitle)
+    if (e.dataset.enLabel) e.setAttribute('aria-label', t(label, e.dataset.enLabel))
+    if (e.dataset.enPlaceholder) e.setAttribute('placeholder', t(placeholder, e.dataset.enPlaceholder))
+  }
+  for (const b of document.querySelectorAll<HTMLElement>('[data-lang]'))
+    b.setAttribute('aria-pressed', String(state.lang === b.dataset.lang))
+}
+
+const rawViews = new Set<string>()
+const openActivities = new Set<string>()
+let noticeTimer: ReturnType<typeof setTimeout>
+function notify(text: string, ok: boolean) {
+  const notice = el('notice')
+  notice.textContent = text
+  notice.classList.toggle('neg', !ok)
+  notice.hidden = false
+  clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => {
+    notice.hidden = true
+  }, 1700)
+}
+function actionIcon(id: string, label: string) {
+  const b = node('button', 'tool ' + id, symbolIcon(id))
+  b.title = label
+  b.setAttribute('aria-label', label)
+  return b
+}
+function actions(key: string, source: string, label: string, rerender: () => void) {
+  const raw = rawViews.has(key)
+  const copy = actionIcon('copy', label)
+  copy.onclick = async () => {
+    if (copy.disabled) return
+    copy.disabled = true
+    try {
+      const bridge = (window as Window & { copyCoffee?: (text: string) => Promise<boolean> }).copyCoffee
+      if (bridge) {
+        if (!(await bridge(source))) throw Error('Clipboard')
+      } else await navigator.clipboard.writeText(source)
+      notify(t('Copiado al portapapeles', 'Copied to clipboard'), true)
+      copy.replaceChildren(symbolIcon('check'))
+      copy.classList.add('accent')
+      setTimeout(() => {
+        copy.replaceChildren(symbolIcon('copy'))
+        copy.classList.remove('accent')
+      }, 1400)
+    } catch {
+      notify(
+        t(
+          'No se pudo copiar. Revisa el permiso del portapapeles.',
+          'Could not copy. Check clipboard access.',
+        ),
+        false,
+      )
+    } finally {
+      copy.disabled = false
+    }
+  }
+  const toggle = actionIcon(
+    raw ? 'preview' : 'markdown',
+    raw ? t('Ver vista previa', 'Show preview') : t('Ver Markdown', 'View Markdown'),
+  )
+  toggle.setAttribute('aria-pressed', String(raw))
+  toggle.onclick = () => {
+    if (raw) rawViews.delete(key)
+    else rawViews.add(key)
+    rerender()
+  }
+  return node('div', 'tools', copy, toggle)
+}
+function comparison(rows: CodeBlock['rows'], language: string) {
+  const code = node('div', 'code split')
+  const syntax = highlight(rows, language)
+  function cell(line: SplitLine | undefined, kind: string) {
+    if (!line) return node('div', 'blank')
+    const text = node('code')
+    // Intersect syntax tokens and changed ranges without parsing provider HTML.
+    const parts = line.parts ?? []
+    let part = 0,
+      offset = 0
+    for (const token of syntax[line.index] ?? []) {
+      const run = token.tone === 'text' ? text : span('syntax-' + token.tone)
+      if (run !== text) text.append(run)
+      let rest = token.text
+      while (rest) {
+        const chunk = parts[part]
+        if (!chunk) {
+          run.append(rest)
+          break
+        }
+        const size = Math.min(rest.length, chunk.text.length - offset)
+        const value = rest.slice(0, size)
+        run.append(chunk.changed ? node('mark', '', value) : value)
+        rest = rest.slice(size)
+        offset += size
+        if (offset === chunk.text.length) {
+          part++
+          offset = 0
+        }
+      }
+    }
+    return node(
+      'div',
+      'line ' + kind,
+      span('number', line.number),
+      node('i', '', kind === 'add' ? '+' : kind === 'del' ? '−' : ' '),
+      text,
+    )
+  }
+  for (const pair of splitRows(rows)) {
+    if (pair.gap) {
+      const n = pair.gap
+      const label =
+        n +
+        ' ' +
+        t(
+          n === 1 ? 'línea sin cambios' : 'líneas sin cambios',
+          n === 1 ? 'unchanged line' : 'unchanged lines',
+        )
+      code.append(node('div', 'pair gap-row', span('', label), span('', label)))
+    } else
+      code.append(
+        node(
+          'div',
+          'pair' + (pair.context ? ' context' : ''),
+          cell(pair.before, pair.context ? '' : 'del'),
+          cell(pair.after, pair.context ? '' : 'add'),
+        ),
+      )
+  }
+  return code
+}
+function codeBox(f: CodeBlock, key?: string) {
+  const plain = !!key && !f.additions && !f.deletions
+  const id = key ?? state.active + '/patch/' + f.name
+  const open = key ? !foldedCode.has(key) : expanded
+  const file = node(
+    'button',
+    'file',
+    span('quiet', open ? '▾' : '▸'),
+    node('b', '', f.name || t('Código', 'Code')),
+  )
+  file.setAttribute('aria-expanded', String(open))
+  const counts = plain
+    ? [
+        span(
+          'quiet',
+          f.rows.length +
+            ' ' +
+            t(f.rows.length === 1 ? 'línea' : 'líneas', f.rows.length === 1 ? 'line' : 'lines'),
+        ),
+      ]
+    : stats(f)
+  const bar = node(
+    'div',
+    'block-bar',
+    file,
+    actions(
+      id,
+      f.source,
+      plain ? t('Copiar código', 'Copy code') : t('Copiar cambios', 'Copy diff'),
+      () => {
+        if (key) foldedCode.delete(key)
+        else {
+          expanded = true
+          collapsed.delete(state.active)
+          transcript(false)
+          return
+        }
+        redraw('.tools button:last-child')
+      },
+    ),
+    ...counts,
+  )
+  const box = node('div', 'patch' + (key ? ' snippet' : '') + (plain ? ' example' : ''), bar)
+  function redraw(selector: string) {
+    const next = codeBox(f, key)
+    box.replaceWith(next)
+    next.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
+  }
+  if (!key) file.dataset.action = 'diff'
+  if (key) {
+    file.title = t('Vista previa del código · No modifica archivos', 'Code preview · No file changes')
+    file.onclick = () => {
+      if (open) foldedCode.add(key)
+      else foldedCode.delete(key)
+      redraw('.file')
+    }
+  }
+  if (!open) return box
+  if (rawViews.has(id)) {
+    box.append(node('pre', 'raw', f.markdown ?? ['```diff', f.source, '```'].join('\n')))
+    return box
+  }
+  if (!plain && f.rows.some((row) => row.left)) {
+    box.append(comparison(f.rows, f.language))
+    return box
+  }
+  const code = node('div', 'code')
+  if (!f.rows.length && f.source) code.append(node('pre', 'details', f.source))
+  const tokens = highlight(f.rows, f.language)
+  for (const [i, row] of f.rows.entries()) {
+    const text = node('code')
+    for (const token of tokens[i] ?? [])
+      text.append(token.tone === 'text' ? token.text : span('syntax-' + token.tone, token.text))
+    code.append(
+      node(
+        'div',
+        'line' + (row.mark === '+' ? ' add' : row.mark === '-' ? ' del' : ''),
+        span('', row.left),
+        span('', row.right),
+        node('i', '', row.mark === '-' ? '−' : row.mark),
+        text,
+      ),
+    )
+  }
+  box.append(code)
+  return box
+}
+function patch(f: Change) {
+  const box = codeBox({ ...f, source: f.patch, rows: lines(f.patch), name: f.file, language: f.file })
+  box.dataset.file = f.file
+  return box
+}
+function inlineText(runs: Run[]) {
+  const content = document.createDocumentFragment()
+  for (const run of runs) {
+    let part: Node = document.createTextNode(run.text)
+    if (run.code) part = node('code', 'inline-code', part)
+    if (run.bold) part = node('strong', '', part)
+    if (run.italic) part = node('em', '', part)
+    if (run.strike) part = node('del', '', part)
+    if (run.link) {
+      const label = span('link md-link', part)
+      label.title = run.link
+      part = label
+    }
+    content.append(part)
+  }
+  return content
+}
+function renderMarkdown(blocks: Block[], key: string) {
+  const result = document.createDocumentFragment()
+  for (const [i, part] of blocks.entries()) {
+    const id = key + '/' + i
+    switch (part.kind) {
+      case 'code':
+        result.append(codeBox(part.block, id))
+        break
+      case 'prose': {
+        const tag = part.heading ? (part.heading === 1 ? 'h2' : part.heading === 2 ? 'h3' : 'h4') : 'p'
+        result.append(node(tag, 'answer', inlineText(part.runs)))
+        break
+      }
+      case 'rule':
+        result.append(node('hr'))
+        break
+      case 'quote':
+        result.append(node('blockquote', '', renderMarkdown(part.blocks, id)))
+        break
+      case 'list': {
+        const list = part.start === false ? node('ul') : node('ol')
+        if (part.start !== false) list.setAttribute('start', String(part.start))
+        for (const [j, item] of part.items.entries()) {
+          const li = node('li')
+          if (item.checked !== undefined) {
+            li.className = 'task-item'
+            li.append(span(item.checked ? 'pos' : 'quiet', item.checked ? '✓' : '○'))
+          }
+          li.append(renderMarkdown(item.blocks, id + '/' + j))
+          list.append(li)
+        }
+        result.append(list)
+        break
+      }
+      case 'table': {
+        const table = node('table')
+        for (const [n, row] of part.rows.entries()) {
+          table.append(node('tr', '', ...row.map((cell) => node(n ? 'td' : 'th', '', inlineText(cell)))))
+        }
+        result.append(node('div', 'md-table', table))
+      }
+    }
+  }
+  return result
+}
+
+function transcript(autoscroll = true) {
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
+  const wasWaiting = log.querySelector('.decision') !== null
+  const content = document.createDocumentFragment()
+  if (!state.history.length) {
+    content.append(
+      node(
+        'div',
+        'turn',
+        span('glyph', '✦'),
+        node(
+          'div',
+          'reply',
+          span('strong', 'Binary Coffee'),
+          node(
+            'p',
+            'empty',
+            state.loading
+              ? t('Iniciando el motor…', 'Starting engine…')
+              : state.model
+                ? t('¿Qué quieres hacer en este proyecto?', 'What would you like to do in this project?')
+                : t(
+                    'Conecta tu cuenta o elige un modelo para empezar.',
+                    'Connect your account or select a model to start.',
+                  ),
+          ),
+          ...(!state.loading && !state.model && state.engine !== 'Demo'
+            ? [
+                node(
+                  'div',
+                  'welcome actions',
+                  button('connect', 'primary', t('Conectar cuenta', 'Connect account')),
+                  button('models', 'muted', t('Elegir modelo', 'Select model')),
+                ),
+              ]
+            : []),
+          node(
+            'div',
+            'welcome',
+            ...['models', 'connect', 'agents', 'skills', 'mcp'].map((k) => button(k, 'link', '/' + k)),
+          ),
+        ),
+      ),
+    )
+  }
+  for (const [turnIndex, turn] of state.history.entries()) {
+    const prompt = span('')
+    for (const part of turn.prompt.split(/(@[\w./-]+)/g))
+      prompt.append(part.startsWith('@') ? span('link', part) : part)
+    const key = state.active + '/' + turnIndex
+    const reply = node('div', 'reply')
+    const text = turn.text || (turn.interrupted ? t('Interrumpido', 'Interrupted') : '…')
+    reply.append(rawViews.has(key) ? node('pre', 'raw', text) : renderMarkdown(markdown(text), key))
+    if (turn.text && turn.interrupted)
+      reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
+    if (turn.tasks.length) {
+      const tasks = node(
+        'details',
+        'event',
+        node('summary', '', t('Actividad', 'Activity') + ' · ' + turn.tasks.length),
+      )
+      tasks.open = openActivities.has(key)
+      tasks.ontoggle = () => {
+        if (!tasks.isConnected) return
+        if (tasks.open) openActivities.add(key)
+        else openActivities.delete(key)
+      }
+      for (const task of turn.tasks)
+        tasks.append(node('div', 'muted', task.name + ' · ' + statusLabel(state, task.status)))
+      reply.append(tasks)
+    }
+    if (turn === state.history.at(-1)) {
+      const ask = state.permissions[0]
+      const changes = ask?.files?.length ? ask.files : state.changes
+      for (const f of changes) reply.append(patch(f))
+      if (ask) {
+        reply.append(
+          node('div', 'details', ask.action + ' · ' + ask.details),
+          node(
+            'div',
+            'decision',
+            button('allow', 'primary', t('Permitir una vez', 'Allow once'), '  Ctrl ↵'),
+            button('deny', 'muted', t('Rechazar', 'Reject'), '  Esc'),
+          ),
+        )
+      } else if (state.engine === 'Demo' && !state.busy && turn.tasks.length)
+        reply.append(
+          node(
+            'div',
+            'pos',
+            changes.length
+              ? t('✓ Cambio aplicado en la simulación.', '✓ Change applied in the simulation.')
+              : t('Cambio descartado', 'Change discarded'),
+          ),
+        )
+    }
+    const meta = node('div', 'turn-heading', identity(turn.model))
+    if (turn.elapsedMs && turn.elapsedMs >= 1000)
+      meta.append(span('quiet', '· ' + duration(turn.elapsedMs)))
+    if (turn.outputTokens) meta.append(span('quiet', '· ↓ ' + short(turn.outputTokens) + ' tokens'))
+    if (turn.text)
+      meta.append(
+        space(),
+        actions(key, turn.text, t('Copiar respuesta', 'Copy response'), () => {
+          const offset = meta.getBoundingClientRect().top
+          transcript(false)
+          const next = log.querySelectorAll<HTMLElement>('.response .turn-heading')[turnIndex]
+          if (next) {
+            log.scrollTop += next.getBoundingClientRect().top - offset
+            next
+              .querySelector<HTMLButtonElement>('.tools button:last-child')
+              ?.focus({ preventScroll: true })
+          }
+        }),
+      )
+    reply.append(meta)
+    content.append(
+      node('div', 'prompt', node('b', '', '❯'), prompt),
+      node('div', 'turn response', span('dot', '●'), reply),
+    )
+  }
+  if (state.error) content.append(node('div', 'error', state.error))
+  log.replaceChildren(content)
+  if (autoscroll && (stick || (!wasWaiting && state.permissions.length)))
+    log.scrollTop = log.scrollHeight
+}
+const boardFilter = el<HTMLInputElement>('boardFilter')
+const foldedGroups = new Set<string>()
+const boardOpen = () => el('info').classList.contains('board')
+let selectedSession: string | undefined
+function toggleBoard(open: boolean) {
+  if (dialog.open) dialog.close()
+  el('info').classList.toggle('board', open)
+  el('boardToggle').setAttribute('aria-expanded', String(open))
+  el('boardToggle').replaceChildren(symbolIcon(open ? 'shrink' : 'expand'))
+  boardFilter.hidden = !open
+  boardFilter.value = ''
+  selectedSession = undefined
+  if (open) {
+    shell.classList.remove('hide-side')
+    if (small.matches) shell.classList.add('show-side')
+    boardFilter.focus()
+  } else {
+    shell.classList.remove('show-side')
+    input.focus()
+  }
+  sessionList(true)
+}
+function rowFor(item: SessionInfo) {
+  const name = title(item, state.lang)
+  const group = groupOf(item)
+  const busy = item.status === 'busy'
+  const note =
+    item.status === 'permission'
+      ? t('Permiso pendiente', 'Permission pending')
+      : item.status === 'error'
+        ? t('Revisar error', 'Review error')
+        : item.interrupted
+          ? t('Interrumpida', 'Interrupted')
+          : item.summary || (busy ? t('Preparando…', 'Brewing…') : item.model?.id)
+  const indicator = span('indicator ' + group)
+  const body = span('session-body', span('session-name', name))
+  if (note) body.append(span('summary', note))
+  if (item.pulls?.length) {
+    const links = span('pulls')
+    for (const ref of item.pulls) {
+      const label = checkLabel(ref.checks, state.lang)
+      const pull = span('pull ' + (ref.checks ?? ''), symbolIcon('pull'), '#' + ref.number)
+      if (label) pull.append(span('check-state', '— ' + label))
+      links.append(pull)
+    }
+    body.append(links)
+  }
+  const when = span('age', ago(item.updatedAt))
+  if (item.updatedAt) when.dataset.time = String(item.updatedAt)
+  if (item.unread) {
+    when.replaceChildren(span('unread'))
+    when.setAttribute('aria-label', t('Nueva respuesta', 'New reply'))
+    delete when.dataset.time
+  }
+  const b = button('select', 'session', indicator, body, when)
+  b.dataset.id = item.id
+  b.title = [name, note, item.model?.id].filter(Boolean).join(' · ')
+  if (item.id === state.active) {
+    b.setAttribute('aria-current', 'true')
+    b.classList.add('active')
+  }
+  return b
+}
+function sessionList(reveal = false) {
+  const list = el('sessionList')
+  const before = list.scrollTop
+  const search = boardFilter.value.trim().toLowerCase()
+  const found = state.sessions.filter((item) =>
+    [
+      title(item, state.lang),
+      item.summary,
+      item.model?.id,
+      groupLabel(groupOf(item), state.lang),
+      ...(item.pulls?.map((p) => '#' + p.number) ?? []),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(search),
+  )
+  const content = document.createDocumentFragment()
+  for (const { group, items } of grouped(found)) {
+    if (reveal && items.some((item) => item.id === state.active)) foldedGroups.delete(group)
+    const folded = !search && foldedGroups.has(group)
+    const header = node(
+      'button',
+      'session-section',
+      groupLabel(group, state.lang) + ' · ' + items.length,
+      symbolIcon('chevron'),
+    )
+    header.setAttribute('aria-expanded', String(!folded))
+    header.disabled = !!search
+    header.onclick = () => {
+      if (folded) foldedGroups.delete(group)
+      else foldedGroups.add(group)
+      selectedSession = undefined
+      sessionList()
+    }
+    content.append(header)
+    if (!folded)
+      for (const item of items) {
+        const row = rowFor(item)
+        if (row.dataset.id === selectedSession) row.classList.add('picked')
+        content.append(row)
+      }
+  }
+  if (!found.length) content.append(node('p', 'muted', t('Sin coincidencias', 'No matching sessions')))
+  list.replaceChildren(content)
+  list.scrollTop = before
+  if (reveal) list.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+}
+boardFilter.oninput = () => {
+  selectedSession = undefined
+  sessionList()
+  el('sessionList').scrollTop = 0
+}
+boardFilter.onkeydown = (e) => {
+  if (!['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) return
+  e.preventDefault()
+  e.stopPropagation()
+  const rows = Array.from(el('sessionList').querySelectorAll<HTMLButtonElement>('.session'))
+  if (!rows.length) return
+  // An incoming event can move a row to another group while it is selected.
+  let selectedIndex = rows.findIndex((row) => row.dataset.id === selectedSession)
+  if (e.key === 'Enter') {
+    if (selectedSession && selectedIndex < 0) return
+    return rows[Math.max(selectedIndex, 0)]?.click()
+  }
+  rows[selectedIndex]?.classList.remove('picked')
+  selectedIndex =
+    selectedIndex < 0
+      ? e.key === 'ArrowDown'
+        ? 0
+        : rows.length - 1
+      : (selectedIndex + (e.key === 'ArrowUp' ? -1 : 1) + rows.length) % rows.length
+  selectedSession = rows[selectedIndex]?.dataset.id
+  rows[selectedIndex]?.classList.add('picked')
+  rows[selectedIndex]?.scrollIntoView({ block: 'nearest' })
+}
+setInterval(() => {
+  for (const entry of document.querySelectorAll<HTMLElement>('.age[data-time]')) {
+    const label = ago(Number(entry.dataset.time))
+    if (entry.textContent !== label) entry.textContent = label
+  }
+}, 30000)
+function navigation() {
+  const tabs = el('tabs')
+  const previous = el('tabs').scrollLeft
+  const selected = tabs.querySelector('[aria-selected=true]')?.id
+  const focused = document.activeElement?.getAttribute('role') === 'tab'
+  const renderTab = (item: SessionInfo) => {
+    const name = title(item, state.lang)
+    const b = button('select', '')
+    if (item.model) b.append(icon(item.model.icon))
+    else b.append(span('quiet', '›'))
+    b.append(span('tab-name', name))
+    const status = { idle: '', busy: '◌', permission: '!', error: '×', unread: '●' }[item.status]
+    const note = {
+      idle: '',
+      busy: t('Trabajando', 'Working'),
+      permission: t('Permiso pendiente', 'Permission pending'),
+      error: 'Error',
+      unread: t('Nueva respuesta', 'New reply'),
+    }[item.status]
+    if (status)
+      b.append(space(), span('tab-status ' + (item.status === 'error' ? 'neg' : 'accent'), status))
+    b.dataset.id = item.id
+    b.title = [name, item.model?.id, note].filter(Boolean).join(' · ')
+    b.setAttribute('aria-label', b.title)
+    b.id = 'tab-' + item.id
+    b.setAttribute('role', 'tab')
+    b.tabIndex = state.active === item.id ? 0 : -1
+    b.setAttribute('aria-selected', String(state.active === item.id))
+    b.setAttribute('aria-controls', 'log')
+    return b
+  }
+  const entries = new Map(state.sessions.map((item) => [item.id, item]))
+  tabs.replaceChildren(
+    ...state.open.map((id) => {
+      const entry = entries.get(id)!
+      const tab = node('div', 'tab' + (state.active === id ? ' active' : ''), renderTab(entry))
+      tab.setAttribute('role', 'presentation')
+      if (state.open.length > 1) {
+        const close = button('close', 'close', '×')
+        close.title = t('Cerrar pestaña', 'Close tab') + ' · ' + title(entry, state.lang)
+        close.setAttribute('aria-label', close.title)
+        close.dataset.id = id
+        tab.append(close)
+      }
+      return tab
+    }),
+  )
+  el('sessionCount').textContent = String(state.sessions.length)
+  const expandLabel = boardOpen()
+    ? t('Contraer sesiones', 'Collapse sessions')
+    : t('Ampliar sesiones', 'Expand sessions')
+  el('boardToggle').title = expandLabel
+  el('boardToggle').setAttribute('aria-label', expandLabel)
+  sessionList(selected !== 'tab-' + state.active)
+  tabs.scrollLeft = previous
+  const target = 'tab-' + state.active
+  log.setAttribute('aria-labelledby', target)
+  if (selected !== target) {
+    el(target).parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  if (focused) el(target).focus({ preventScroll: true })
+}
+function symbolIcon(id: string) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const use = document.createElementNS(svg.namespaceURI, 'use')
+  svg.setAttribute('aria-hidden', 'true')
+  use.setAttribute('href', '#' + id)
+  svg.append(use)
+  return svg
+}
+function sidebar() {
+  const info = el('overview')
+  const group = (title: string, count: string, items: Child[], color = 'muted') =>
+    node('section', 'group', node('h2', 'flex', title, space(), span(color, count)), ...items)
+  const used = percent(state)
+  const tasks = state.history.at(-1)?.tasks ?? []
+  const changes = state.permissions[0]?.files?.length ? state.permissions[0].files : state.changes
+  const offset = info.scrollTop
+  const total = state.services.length
+  const active = state.services.filter((m) => m.status === 'connected').length
+  const visible = Math.min(Math.max(active, 3), 6)
+  info.replaceChildren(
+    group(
+      t('Contexto', 'Context'),
+      used + '%',
+      [
+        node(
+          'div',
+          'bar',
+          ...Array.from({ length: 32 }, (_, i) => node('i', i < Math.round(used * 0.32) ? 'on' : '')),
+        ),
+        node(
+          'div',
+          'muted',
+          short(state.tokens) +
+            ' / ' +
+            (state.model?.context ? short(state.model.context) : '—') +
+            ' tokens',
+        ),
+      ],
+      'accent',
+    ),
+    group(
+      t('Tareas', 'Tasks'),
+      tasks.filter((k) => k.status === 'done').length + '/' + tasks.length,
+      tasks.map((task) =>
+        node(
+          'div',
+          'task',
+          span(
+            task.status === 'failed' ? 'neg' : 'accent',
+            { running: '◉', failed: '×', done: '✓' }[task.status],
+          ),
+          span(task.status === 'running' ? 'strong' : 'muted', task.name),
+        ),
+      ),
+    ),
+    group(
+      t('Cambios', 'Changes'),
+      String(changes.length),
+      changes.map((f) => {
+        const link = button(
+          'showDiff',
+          '',
+          symbolIcon('file'),
+          span('name', f.file.split('/').at(-1)!),
+          space(),
+          ...stats(f),
+        )
+        link.dataset.file = f.file
+        link.title = f.file
+        return link
+      }),
+    ),
+    group('MCP', active + '/' + total, [
+      ...state.services
+        .slice(0, visible)
+        .map((m) =>
+          button(
+            'mcp',
+            'service',
+            span(m.status === 'connected' ? 'pos' : m.status === 'failed' ? 'neg' : 'quiet', '●'),
+            span('name', m.name),
+            space(),
+            node('small', '', statusLabel(state, m.status)),
+          ),
+        ),
+      button(
+        'mcp',
+        'accent',
+        total > visible
+          ? t('Ver los ', 'View all ') + total + ' MCP →'
+          : t('Gestionar MCP →', 'Manage MCP →'),
+      ),
+    ]),
+    group(t('Habilidades', 'Skills'), String(state.skills.length), [
+      ...state.skills.slice(0, 5).map((sk) => {
+        const b = button(
+          'skill',
+          '',
+          span('link', '/' + sk.name),
+          space(),
+          span('muted', sk.description),
+        )
+        b.dataset.value = sk.name
+        b.title = sk.description
+        return b
+      }),
+      ...(state.skills.length > 5
+        ? [
+            button(
+              'skills',
+              'accent',
+              t('Ver las ', 'View all ') + state.skills.length + t(' habilidades →', ' skills →'),
+            ),
+          ]
+        : []),
+    ]),
+  )
+  info.scrollTop = offset
+}
+
+let clock: ReturnType<typeof setInterval> | undefined
+function progress() {
+  const bar = el('activity')
+  bar.hidden = !state.busy
+  if (!state.busy) {
+    clearInterval(clock)
+    clock = undefined
+    return
+  }
+  const { label, info } = activity(state)
+  const phase = el('phase')
+  if (phase.textContent !== label + '…') phase.textContent = label + '…'
+  const line = '(' + info + ')'
+  if (el('metrics').textContent !== line) el('metrics').textContent = line
+  clock ??= setInterval(progress, 1000)
+}
+function draw() {
+  translate()
+  progress()
+  navigation()
+  el('workspace').textContent = state.workspace
+  el('branchName').textContent = state.branch
+  el('branchName').parentElement!.hidden = !state.branch
+  el('engine').textContent = state.engine
+  el('status').textContent =
+    state.engine === 'Demo'
+      ? t('Datos simulados · Sin conexión', 'Simulated data · Offline')
+      : state.loading
+        ? t('Iniciando…', 'Starting…')
+        : state.busy
+          ? t('Trabajando · Esc para cancelar', 'Working · Esc to cancel')
+          : subscriptionStatus(state) || t('Sesión local', 'Local session')
+  if (state.canActivate)
+    el('status').replaceChildren(
+      t('Datos simulados · ', 'Simulated data · '),
+      button('connect', 'link', t('Conectar mi cuenta', 'Connect my account')),
+    )
+  el('mode').textContent = modeName(state.mode, state.lang)
+  el('agent').textContent = state.mode === 'plan' ? 'Plan' : agentLabel(state, state.agent)
+  el('modelName').replaceChildren(
+    ...(state.model ? [icon(state.model.icon), state.model.id] : [t('Elegir modelo', 'Select model')]),
+  )
+  el('billing').textContent = accountLabel(state)
+  el('perms').textContent =
+    state.mode === 'ask' ? t('Solo chat', 'Chat only') : t('Pedir permiso', 'Ask first')
+  input.disabled = state.busy || state.loading
+  if (state.busy) input.placeholder = t('Esc para cancelar', 'Esc to cancel')
+  transcript()
+  sidebar()
+  if (dialog.open) list()
+}
+
+async function sync(action?: TabAction) {
+  try {
+    if (action && ['new', 'select', 'close', 'activate'].includes(action.type)) await saveDraft()
+    const data = await transport.snapshot(rev, state?.active ?? '', action)
+    if (!data || data.revision < rev) return
+    const upgrading = state && state.engine !== data.state.engine
+    const first = !state || upgrading
+    const switched = state && state.active !== data.state.active
+    if (upgrading) {
+      collapsed.clear()
+      foldedCode.clear()
+      rawViews.clear()
+      openActivities.clear()
+      offsets.clear()
+      index = 0
+      query.value = ''
+    }
+    const signedIn = state?.auth && data.state.connected && !data.state.auth
+    if (first) input.value = data.state.draft ?? ''
+    const focus = !state || state.busy || state.loading || switched
+    if (switched) {
+      offsets.set(state.active, log.scrollTop)
+      input.value = data.state.draft ?? ''
+      expanded = !collapsed.has(data.state.active)
+      if (!upgrading) dialog.close()
+      shell.classList.remove('show-side')
+    }
+    rev = data.revision
+    state = localizedView(data.state)
+    files = data.files
+    document.body.classList.toggle('no-motion', !data.motion)
+    draw()
+    if (signedIn && dialog.open && current === 'connect') command('models')
+    if (switched) log.scrollTop = offsets.get(state.active) ?? log.scrollHeight
+    if (focus && !dialog.open && !boardOpen() && !input.disabled) input.focus()
+  } catch {
+    el('status').textContent = state?.lang === 'es' ? 'Sesión desconectada' : 'Disconnected'
+    if (dialog.open)
+      el('hint').textContent = state?.lang === 'es' ? 'Sesión desconectada' : 'Disconnected'
+    input.disabled = true
+    rev = -1
+  }
+}
+function choices() {
+  return filter(menu(state, current, files).choices, query.value)
+}
+function list(reset = false) {
+  const { title, hint, choices: all } = menu(state, current, files)
+  drawAuth()
+  el('pickerTitle').textContent = title
+  const items = filter(all, query.value)
+  el('hint').textContent =
+    all.length && !items.length
+      ? t('Sin coincidencias. Prueba otro filtro.', 'No results. Try another filter.')
+      : hint
+  if (reset) index = initialChoice(state, current, items)
+  index = Math.max(0, Math.min(index, items.length - 1))
+  el('options').replaceChildren(
+    ...items.map((item, i) => {
+      const option = node(
+        'button',
+        'choice' + (i === index ? ' active' : '') + (item.icon ? ' with-icon' : ''),
+      )
+      if (item.icon === 'brand') {
+        option.append(span('brand-mark'))
+      } else if (item.icon) {
+        const img = icon(item.icon)
+        if (i > 11) img.loading = 'lazy'
+        option.append(img)
+      }
+      option.append(span('choice-text', span('model-id', item.name), node('small', '', item.note ?? '')))
+      if (item.active)
+        option.append(
+          span(
+            'tag current',
+            current === 'connect' ? t('Configurado', 'Configured') : t('Actual', 'Current'),
+          ),
+        )
+      option.onclick = () => choose(item)
+      return option
+    }),
+  )
+  el('options').querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+}
+function choose(item: Choice | undefined) {
+  if (!item) return
+  if (item.action?.type === 'mcp') {
+    el('hint').textContent = t('Actualizando…', 'Updating…')
+    void sync(item.action)
+    return
+  }
+  if (item.action?.type === 'auth' || item.action?.type === 'activate') {
+    if (state.authBusy || authPending) return
+    el('hint').textContent = t('Conectando…', 'Connecting…')
+    index = 0
+    query.value = ''
+    query.focus()
+    if (item.action.type === 'auth') void requestAuth(item.action)
+    else void sync(item.action)
+    return
+  }
+  if (!item.command || !isMenu(item.command)) dialog.close()
+  if (item.command) return command(item.command)
+  if (item.action) void sync(item.action)
+  if (item.insert) insert(item.insert)
+}
+function insert(text: string) {
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end')
+  void saveDraft()
+  input.focus()
+}
+async function submit() {
+  if (!state || sending || state.busy || state.loading) return
+  if (!input.value.trim()) {
+    if (!state.model) command('connect')
+    return
+  }
+  clearTimeout(draftTimer)
+  const result = parse(state, input.value)
+  if (typeof result === 'string') {
+    if (input.value.trim().startsWith('/')) {
+      input.value = ''
+      void saveDraft()
+    }
+    command(result)
+    return
+  }
+  if (!state.model) return command('models')
+  if (!state.agent || input.value.length > 64000) return
+  const before = state.history.length
+  const tab = state.active
+  sending = true
+  await sync(result)
+  sending = false
+  if (state.active === tab && state.history.length > before) input.value = ''
+}
+
+function command(key: string, file?: string) {
+  if (!state) return
+  if (key === 'sessions') return toggleBoard(!boardOpen())
+  if (isMenu(key)) {
+    if (state.busy && key !== 'sessions' && key !== 'commands') return
+    current = key
+    query.value = ''
+    if (!dialog.open) dialog.showModal()
+    list(true)
+    if (!query.hidden) query.focus({ preventScroll: true })
+    return
+  }
+  const ask = state.permissions[0]
+  switch (key) {
+    case 'submit':
+      void submit()
+      break
+    case 'allow':
+    case 'deny':
+      if (ask) void sync({ type: 'reply', id: ask.id, allow: key === 'allow' })
+      break
+    case 'language':
+      void sync({ type: 'lang', value: state.lang === 'es' ? 'en' : 'es' })
+      break
+    case 'theme':
+      document.body.classList.toggle('light')
+      draw()
+      break
+    case 'new':
+      if (boardOpen()) toggleBoard(false)
+      void sync({ type: 'new' })
+      break
+    case 'close':
+      void sync({ type: 'close', id: state.active })
+      break
+    case 'cycle':
+      void sync(nextMode(state.mode))
+      break
+    case 'diff':
+    case 'showDiff':
+      expanded = key === 'showDiff' || !expanded
+      if (expanded) collapsed.delete(state.active)
+      else collapsed.add(state.active)
+      transcript()
+      if (key === 'showDiff') {
+        shell.classList.remove('show-side')
+        const boxes = log.querySelectorAll<HTMLElement>('.patch[data-file]')
+        Array.from(boxes)
+          .find((box) => box.dataset.file === file)
+          ?.scrollIntoView({ block: 'center' })
+      }
+      break
+    case 'panel':
+      if (boardOpen()) return toggleBoard(false)
+      shell.classList.toggle(small.matches ? 'show-side' : 'hide-side')
+      el('toggle').setAttribute('aria-expanded', String(el('info').getBoundingClientRect().width > 0))
+      break
+  }
+}
+document.addEventListener('click', (ev) => {
+  const b = (ev.target as Element).closest<HTMLElement>('[data-action],[data-lang]')
+  if (!b) return
+  if (b.dataset.lang) void sync({ type: 'lang', value: b.dataset.lang })
+  else if (b.dataset.id && (b.dataset.action === 'select' || b.dataset.action === 'close')) {
+    if (b.dataset.action === 'select') {
+      if (boardOpen()) toggleBoard(false)
+      shell.classList.remove('show-side')
+    }
+    void sync({ type: b.dataset.action, id: b.dataset.id })
+  } else if (b.dataset.action === 'skill') insert('/' + b.dataset.value + ' ')
+  else if (b.dataset.action) command(b.dataset.action, b.dataset.file)
+})
+el('close').onclick = () => dialog.close()
+query.oninput = () => {
+  index = 0
+  list()
+}
+dialog.onclose = () => {
+  if (!dialog.open) {
+    privateInput.value = ''
+    authorise.removeAttribute('href')
+    manualLink.value = ''
+    manual.open = false
+    if (state.auth || state.authBusy || authPending) void sync({ type: 'cancelAuth' })
+    if (boardOpen()) boardFilter.focus()
+    else input.focus()
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (!state || e.isComposing) return
+  const key = e.key
+  if (!dialog.open && boardOpen() && key === 'Escape') {
+    e.preventDefault()
+    toggleBoard(false)
+    return
+  }
+  if (e.target === boardFilter && !e.ctrlKey && !e.altKey) return
+  if (dialog.open) {
+    if (current === 'connect' && state.auth) {
+      if (key === 'Enter' && e.target === privateInput) {
+        e.preventDefault()
+        confirm.click()
+      } else if (
+        key === 'Enter' &&
+        state.auth.kind === 'browser' &&
+        !(e.target instanceof HTMLButtonElement)
+      ) {
+        e.preventDefault()
+        authorise.click()
+      }
+      return
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      query.focus({ preventScroll: true })
+      const n = choices().length || 1
+      index = (index + n + (key === 'ArrowDown' ? 1 : -1)) % n
+      const options = el('options')
+      options.querySelector('.active')?.classList.remove('active')
+      const row = options.children[index]
+      row?.classList.add('active')
+      row?.scrollIntoView({ block: 'nearest' })
+    } else if (key === 'Enter' && !(e.target instanceof HTMLButtonElement)) choose(choices()[index])
+    else return
+  } else if ((e.altKey || e.ctrlKey) && key.toLowerCase() === 'n') command('new')
+  else if (e.ctrlKey && key === 'w') command('close')
+  else if (e.ctrlKey && key === 'b') command('panel')
+  else if (e.ctrlKey && key === 'l') command('language')
+  else if (e.altKey && /^[1-9]$/.test(key) && state.open[Number(key) - 1])
+    void sync({ type: 'select', id: state.open[Number(key) - 1]! })
+  else if (key === 'Tab' && !e.shiftKey && state.open.length > 1 && e.target === input)
+    void sync(nextTab(state))
+  else if (
+    (key === 'ArrowRight' || key === 'ArrowLeft') &&
+    (e.target as HTMLElement).getAttribute('role') === 'tab'
+  )
+    void sync(nextTab(state, key === 'ArrowLeft' ? -1 : 1))
+  else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'p') command('commands')
+  else if (key === 'Escape' && state.busy) {
+    if (state.permissions.length) command('deny')
+    else void sync({ type: 'cancel' })
+  } else if (key === 'Enter' && e.ctrlKey && state.permissions.length) command('allow')
+  else if (key === 'Tab' && e.shiftKey && e.target === input) command('cycle')
+  else if (key === 'Enter' && !e.shiftKey && e.target === input) void submit()
+  else if (
+    (key === '/' && !input.value) ||
+    (key === '@' &&
+      e.target === input &&
+      (!input.selectionStart || /\s/.test(input.value[input.selectionStart - 1]!)))
+  )
+    command(key === '/' ? 'commands' : 'files')
+  else return
+  e.preventDefault()
+})
+input.maxLength = 64000
+input.disabled = true
+async function watch() {
+  if (!pending) {
+    pending = true
+    await sync()
+    pending = false
+  }
+  if (transport.live)
+    setTimeout(watch, state?.busy || state?.loading || state?.authBusy || state?.auth ? 110 : 750)
+}
+void watch()

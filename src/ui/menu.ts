@@ -1,0 +1,391 @@
+import { identity } from '../core/identity'
+import { keyOf, type Agent, type Language, type Mode } from '../core/engine'
+import { hasChatGPT, type State } from '../core/session'
+import { title, type TabAction, type Tabs } from '../core/workspace'
+import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
+
+export const modes: Mode[] = ['ask', 'plan', 'agent']
+export const modeName = (mode: Mode, lang: Language) =>
+  ({ ask: lang === 'es' ? 'Consulta' : 'Ask', plan: 'Plan', agent: lang === 'es' ? 'Agente' : 'Agent' })[
+    mode
+  ]
+export const nextMode = (mode: Mode): TabAction => ({
+  type: 'mode',
+  value: modes[(modes.indexOf(mode) + 1) % 3]!,
+})
+export const tr = (s: State) => (es: string, en: string) => (s.lang === 'es' ? es : en)
+export const percent = (s: State) =>
+  s.model?.context ? Math.min(100, Math.round((s.tokens * 100) / s.model.context)) : 0
+export const short = (n: number) => (n >= 1000 ? Math.round(n / 100) / 10 + 'k' : String(n))
+
+export function agentLabel(s: State, agent?: Agent) {
+  if (!agent) return '—'
+  if (agent.id === 'build') return tr(s)('Desarrollador', 'Developer')
+  if (agent.id === 'review' && agent.name === 'Reviewer') return tr(s)('Revisor', 'Reviewer')
+  return agent.name
+}
+export function statusLabel(s: State, status: string) {
+  const t = tr(s)
+  switch (status) {
+    case 'connected':
+      return t('Activo', 'Active')
+    case 'pending':
+      return t('Conectando…', 'Connecting…')
+    case 'disabled':
+      return t('Inactivo', 'Disabled')
+    case 'needs_auth':
+      return t('Requiere acceso', 'Sign in required')
+    case 'running':
+      return t('En curso', 'Running')
+    case 'failed':
+      return t('Falló', 'Failed')
+    case 'done':
+      return t('Completada', 'Done')
+    default:
+      return status
+  }
+}
+export function duration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
+}
+export function activity(s: State, now = Date.now()) {
+  const t = tr(s)
+  const turn = s.history.at(-1)
+  const tasks = turn?.tasks ?? []
+  const running = tasks.find((x) => x.status === 'running')
+  const label = s.permissions.length
+    ? t('Esperando permiso', 'Waiting for approval')
+    : running
+      ? t('Ejecutando', 'Running')
+      : s.thinking
+        ? t('Pensando', 'Thinking')
+        : turn?.text
+          ? t('Escribiendo', 'Writing')
+          : t('Preparando', 'Brewing')
+  const info = [
+    running?.name,
+    tasks.length ? tasks.filter((x) => x.status !== 'running').length + '/' + tasks.length : '',
+    duration(now - (s.startedAt ?? now)),
+    turn?.outputTokens ? '↓ ' + short(turn.outputTokens) + ' tokens' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return { label, info }
+}
+
+export function accountLabel(s: State) {
+  return s.model?.provider === 'openai' && hasChatGPT(s)
+    ? 'ChatGPT'
+    : (s.model?.label ?? tr(s)('Conectar', 'Connect'))
+}
+export function subscriptionStatus(s: State) {
+  if (!hasChatGPT(s)) return ''
+  const n = s.models.filter((m) => m.provider === 'openai').length
+  return tr(s)(`ChatGPT conectado · ${n} modelos`, `ChatGPT connected · ${n} models`)
+}
+const menus = [
+  'commands',
+  'models',
+  'agents',
+  'mode',
+  'skills',
+  'mcp',
+  'connect',
+  'files',
+  'permissions',
+  'sessions',
+] as const
+export type Menu = (typeof menus)[number]
+export const isMenu = (key: string): key is Menu => menus.some((name) => name === key)
+
+export interface Choice {
+  name: string
+  note?: string
+  icon?: string
+  active?: boolean
+  command?: string
+  action?: TabAction
+  insert?: string
+}
+
+export function menu(s: State & Partial<Tabs>, view: Menu, files: string[] = []) {
+  const t = tr(s)
+  const titles = {
+    sessions: t('Sesiones', 'Sessions'),
+    commands: t('Comandos', 'Commands'),
+    models: t('Modelos', 'Models'),
+    agents: t('Agentes', 'Agents'),
+    mode: t('Modo', 'Mode'),
+    skills: t('Habilidades', 'Skills'),
+    mcp: 'MCP',
+    connect: t('Conexiones', 'Connections'),
+    files: t('Archivos', 'Files'),
+    permissions: t('Permisos', 'Permissions'),
+  }
+  const choices: Choice[] = []
+  let hint = ''
+  switch (view) {
+    case 'commands':
+      for (const [key, description] of Object.entries({
+        models: t('Modelo y conexión', 'Model and connection'),
+        connect: t('Conectar un proveedor', 'Connect a provider'),
+        new: t('Nueva sesión', 'New session'),
+        sessions: titles.sessions,
+        close: t('Cerrar pestaña', 'Close tab'),
+        agents: t('Perfiles del agente', 'Agent profiles'),
+        mode: t('Consulta, Plan o Agente', 'Ask, Plan or Agent'),
+        diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
+        skills: t('Acciones reutilizables', 'Reusable actions'),
+        mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
+        files: titles.files,
+        permissions: titles.permissions,
+        language: t('Cambiar a inglés', 'Switch to Spanish'),
+        theme: t('Tema claro u oscuro', 'Switch theme'),
+        panel: t('Panel de sesión', 'Session panel'),
+      }))
+        choices.push({ name: '/' + key, note: description, command: key })
+      break
+    case 'sessions':
+      for (const entry of s.sessions ?? [])
+        choices.push({
+          name: title(entry, s.lang),
+          note: [
+            groupLabel(groupOf(entry), s.lang),
+            ago(entry.updatedAt),
+            ...(entry.pulls ?? []).map((p) => '#' + p.number + ' ' + checkLabel(p.checks, s.lang)),
+            entry.summary ?? entry.model?.id,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          icon: entry.model?.icon,
+          active: s.active === entry.id,
+          action: { type: 'select', id: entry.id },
+        })
+      break
+    case 'models':
+      if (s.loading) hint = t('Cargando modelos…', 'Loading models…')
+      else if (hasChatGPT(s)) hint = subscriptionStatus(s)
+      else if (s.connected) hint = t('Conexión guardada · ', 'Connection saved · ') + s.connected
+      // A selectable row works with both the pointer and the filter's Enter key.
+      if (s.engine !== 'Demo' || s.canActivate)
+        choices.push({
+          name: t('Conectar cuenta', 'Connect account'),
+          note: t('/connect · Suscripción o clave API', '/connect · Subscription or API key'),
+          icon: 'brand',
+          command: 'connect',
+        })
+      const subscribed = hasChatGPT(s)
+      const models = subscribed
+        ? s.models
+            .slice()
+            .sort((a, b) => Number(b.provider === 'openai') - Number(a.provider === 'openai'))
+        : s.models
+      for (const m of models)
+        choices.push({
+          name: m.id,
+          note:
+            (subscribed && m.provider === 'openai' ? 'ChatGPT' : m.label) +
+            ' · ' +
+            m.provider +
+            (m.context ? ' · ' + short(m.context) + ' tokens' : ''),
+          icon: m.icon,
+          active: !!s.model && keyOf(s.model) === keyOf(m),
+          action: { type: 'model', value: keyOf(m) },
+        })
+      break
+    case 'agents':
+      for (const a of s.agents)
+        choices.push({
+          name: agentLabel(s, a),
+          note:
+            a.id === 'build'
+              ? t('Programación y herramientas', 'Coding and tools')
+              : a.description === 'Code review'
+                ? t('Revisión de código', 'Code review')
+                : a.description || a.id,
+          active: a.id === s.agent?.id,
+          action: { type: 'agent', value: a.id },
+        })
+      break
+    case 'permissions':
+    case 'mode':
+      for (const mode of modes)
+        choices.push({
+          name: modeName(mode, s.lang),
+          note: {
+            ask: t('Solo conversación', 'Conversation only'),
+            plan: t('Pedir permiso para leer. Sin ediciones.', 'Ask before reading. No edits.'),
+            agent: t('Pedir permiso para usar herramientas', 'Ask before using tools'),
+          }[mode],
+          active: s.mode === mode,
+          action: { type: 'mode', value: mode },
+        })
+      break
+    case 'skills':
+      for (const sk of s.skills)
+        choices.push({ name: '/' + sk.name, note: sk.description, insert: '/' + sk.name + ' ' })
+      break
+    case 'mcp':
+      hint =
+        s.engine === 'Demo'
+          ? t('Servidores de ejemplo', 'Sample servers')
+          : s.services.length
+            ? t(
+                'Modo Agente · Confirma cada uso de herramientas.',
+                'Agent mode · Approve each tool call.',
+              )
+            : t(
+                'Añade servidores en ~/.bncf/mcp.json y reinicia bncf.',
+                'Add servers in ~/.bncf/mcp.json and restart bncf.',
+              )
+      for (const server of s.services) {
+        const connect = server.status !== 'connected'
+        const enabled = s.engine !== 'Demo' && server.status !== 'pending'
+        choices.push({
+          name: server.name,
+          note:
+            statusLabel(s, server.status) +
+            (enabled
+              ? ' · ' + (connect ? t('Conectar', 'Connect') : t('Desconectar', 'Disconnect'))
+              : ''),
+          action: enabled ? { type: 'mcp', server: server.name, connect } : undefined,
+        })
+      }
+      break
+    case 'files':
+      for (const file of files)
+        choices.push({
+          name: file,
+          insert: '@' + (file.includes(' ') ? JSON.stringify(file) : file) + ' ',
+        })
+      break
+    case 'connect':
+      if (s.engine === 'Demo') {
+        hint = t('La demo usa datos simulados.', 'The demo uses simulated data.')
+        if (s.canActivate)
+          choices.push({
+            name: t('Usar OpenCode', 'Use OpenCode'),
+            icon: 'opencode',
+            note: t(
+              'Abrir mis cuentas y sesiones de este proyecto',
+              'Open accounts and project sessions',
+            ),
+            action: { type: 'activate' },
+          })
+        else hint += t(' Abre bncf para conectar una cuenta.', ' Run bncf to connect an account.')
+        break
+      }
+      hint = s.loading
+        ? t('Cargando proveedores…', 'Loading providers…')
+        : s.authBusy
+          ? t('Conectando…', 'Connecting…')
+          : (s.error ??
+            (s.connected
+              ? t('Conexión guardada · ', 'Connection saved · ') + s.connected
+              : t('Elige proveedor y método de acceso.', 'Choose a provider and sign-in method.')))
+      if (s.auth) {
+        const provider = s.connections.find((c) => c.id === s.auth?.id)
+        hint =
+          s.auth.kind === 'key'
+            ? (provider?.name ?? '') +
+              ' · ' +
+              t(
+                'Clave API privada. OpenCode la guardará en este equipo.',
+                'Private API key. OpenCode will save it on this device.',
+              )
+            : (s.auth.instructions ?? '').replace(
+                'Complete authorization in your browser. This window will close automatically.',
+                t(
+                  'Completa el acceso en tu navegador. Esta ventana se cerrará automáticamente.',
+                  'Complete authorization in your browser. This window will close automatically.',
+                ),
+              )
+        if (s.browser === 'failed')
+          hint = t(
+            'No se pudo abrir el navegador. Reintenta o abre el enlace de autorización.',
+            'Unable to launch the browser. Retry or open the authorization link.',
+          )
+        if (s.browser === 'opening') hint = t('Abriendo el navegador…', 'Opening browser…')
+        break
+      }
+      if (s.loading || s.authBusy) break
+      if (!s.connections.length && !s.error && !s.connected) {
+        hint = t(
+          'OpenCode no encontró métodos de acceso disponibles.',
+          'OpenCode found no available sign-in methods.',
+        )
+      }
+      if (s.connected || hasChatGPT(s))
+        choices.push({
+          name: '/models',
+          note: subscriptionStatus(s) || titles.models,
+          command: 'models',
+        })
+      for (const c of s.connections)
+        choices.push({
+          name: c.name,
+          note:
+            c.kind === 'key'
+              ? t('Clave API', 'API key')
+              : c.method === 'Sign in with ChatGPT'
+                ? c.active
+                  ? t('Volver a iniciar sesión con ChatGPT', 'Sign in with ChatGPT again')
+                  : t('Iniciar sesión con ChatGPT', c.method)
+                : c.method,
+          icon: identity('', c.provider, c.name),
+          active: c.active,
+          action: { type: 'auth', id: c.id },
+        })
+      break
+  }
+  if (s.engine === 'Demo' && view === 'models')
+    hint = s.canActivate
+      ? t('Demo · Usa /connect para ver tus modelos.', 'Demo · Use /connect to see your models.')
+      : t('Modelos de ejemplo · Sin conexión', 'Example models · Offline')
+  if (!choices.length && !hint) hint = t('Sin elementos disponibles', 'No items available')
+  return { title: titles[view], hint, choices }
+}
+
+export function filter(choices: Choice[], query: string) {
+  const q = query.trim().toLowerCase()
+  const matches = choices.filter((c) => (c.name + ' ' + (c.note ?? '')).toLowerCase().includes(q))
+  // A typed slash command takes precedence over a match in another description.
+  const exact = matches.findIndex((item) => item.command === q)
+  if (exact > 0) matches.unshift(...matches.splice(exact, 1))
+  return matches
+}
+
+export function initialChoice(s: State, view: Menu, choices: Choice[]) {
+  if (view !== 'models') return 0
+  const selected = choices.findIndex((item) => item.active)
+  if (selected >= 0) return selected
+  if (s.connected) {
+    const provider = s.connected.toLowerCase()
+    const model = s.models.find(
+      (m) => m.label.toLowerCase() === provider || m.provider.toLowerCase() === provider,
+    )
+    if (model) {
+      const index = choices.findIndex(
+        (item) => item.action?.type === 'model' && item.action.value === keyOf(model),
+      )
+      if (index >= 0) return index
+    }
+  }
+  return 0
+}
+
+export function parse(s: State, raw: string): TabAction | string {
+  const text = raw.trim()
+  if (text.startsWith('/')) {
+    const name = text.slice(1).split(/\s+/)[0]!
+    if (menu(s, 'commands').choices.some((c) => c.command === name)) return name
+    const skill = s.skills.find((sk) => sk.name === name)
+    if (skill) return { type: 'send', text, skill: skill.id }
+    return 'commands'
+  }
+  // The CLI example has no model. Keep the draft locally and offer a real
+  // connection instead of repeating a simulated code change for every message.
+  if (s.canActivate && s.engine === 'Demo') return 'connect'
+  return { type: 'send', text }
+}
