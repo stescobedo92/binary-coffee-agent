@@ -88,25 +88,62 @@ export function mcpServers(value: unknown) {
   return Object.fromEntries(result)
 }
 
+// Enrich only the personal, official Context7 endpoint. Never forward
+// a personal grant to a URL supplied by a project or to a local command.
+export async function context7Access(servers: ReturnType<typeof mcpServers>) {
+  const s = servers.context7
+  if (
+    !s ||
+    s.disabled ||
+    !('url' in s) ||
+    !['https://mcp.context7.com/mcp', 'https://mcp.context7.com/mcp/oauth'].includes(s.url)
+  )
+    return
+  const names = Object.keys(s.headers ?? {})
+  const keyName = names.find((name) => name.toLowerCase() === 'context7_api_key')
+  const key = keyName && s.headers?.[keyName]
+  if (
+    names.some((name) => name.toLowerCase() === 'authorization') ||
+    (key && key !== '{env:CONTEXT7_API_KEY}')
+  )
+    return
+  if (key && process.env.CONTEXT7_API_KEY?.trim()) {
+    s.headers = { ...s.headers, [keyName!]: process.env.CONTEXT7_API_KEY.trim() }
+    return
+  }
+  const { context7Token, context7Url } = await import('./context7')
+  const token = await context7Token()
+  if (!token) return
+  s.url = context7Url
+  s.oauth = false
+  s.headers = { ...s.headers, Authorization: 'Bearer ' + token }
+  if (keyName) delete s.headers[keyName]
+}
+
 // Personal files are read in place. Only server definitions enter the SDK,
 // never another CLI's plugins, model settings or account configuration.
 export async function loadMcp(home: string, personal?: string, trustedRoot?: string) {
+  const projectFile = trustedRoot ? join(trustedRoot, '.mcp.json') : undefined
   const paths = new Set([
     ...(personal ? [join(personal, 'opencode.json'), join(personal, 'opencode.jsonc')] : []),
     ...(personal ? [join(homedir(), '.bncf', 'mcp.json'), join(homedir(), '.bncf', 'mcp.jsonc')] : []),
     join(home, 'mcp.json'),
     join(home, 'mcp.jsonc'),
-    ...(trustedRoot ? [join(trustedRoot, '.mcp.json')] : []),
+    ...(projectFile ? [projectFile] : []),
   ])
   const servers: ReturnType<typeof mcpServers> = {}
   const failed: string[] = []
+  let personalContext7 = false
   for (const path of paths) {
     try {
       const content = await readFile(path, 'utf8')
-      Object.assign(servers, mcpServers(Bun.JSONC.parse(content.replace(/^\uFEFF/, ''))))
+      const parsed = mcpServers(Bun.JSONC.parse(content.replace(/^\uFEFF/, '')))
+      if (parsed.context7) personalContext7 = !!personal && path !== projectFile
+      Object.assign(servers, parsed)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(path)
     }
   }
+  if (personalContext7) await context7Access(servers).catch(() => failed.push('bncf login context7'))
   return { servers, failed }
 }

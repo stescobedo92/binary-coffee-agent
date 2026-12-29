@@ -18,6 +18,7 @@ const help = `Binary Coffee CLI · bncf 0.1.0
   bncf [--cwd DIR] [--model provider/id] [--lang es|en]
   bncf login [provider [method]]
   bncf login chatgpt
+  bncf login context7
   bncf --demo [--web]
 
   --terminal        Fill the current terminal tab (default)

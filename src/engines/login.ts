@@ -7,6 +7,10 @@ import { authorizationUrl, openAuthorization } from './browser'
 // The standalone login command works without opening the interactive UI.
 export async function login(directory: string, language: Language, provider?: string, method?: string) {
   const t = (es: string, en: string) => (language === 'es' ? es : en)
+  if (provider === 'context7' && !method) {
+    const { loginContext7 } = await import('./context7')
+    return loginContext7(language === 'es')
+  }
   if (provider === 'chatgpt' && !method) {
     provider = 'openai'
     method = 'chatgpt-token-sharing'
