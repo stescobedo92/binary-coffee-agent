@@ -235,6 +235,35 @@ test('connect in the terminal masks a pasted key and returns to models without s
     await app.close()
   }
 })
+test('native transcript leaves file changes above the next message', async () => {
+  const app = new Workspace(new DemoEngine(), { workspace: 'test', branch: '' }, 'en', demoModel)
+  await app.start()
+  await app.dispatch({ type: 'send', text: 'Edit the search' })
+  await app.dispatch({ type: 'reply', id: app.state.permissions[0]!.id, allow: true })
+  app.state.history.push({
+    agent: 'Developer',
+    model: app.state.model!,
+    tasks: [],
+    prompt: 'Explain the edit',
+    text: 'No additional edits.',
+  })
+  const ui = await testRender(() => <Terminal app={app} files={[]} motion={false} exit={() => {}} />, {
+    width: 140,
+    height: 62,
+  })
+  try {
+    await ui.renderOnce()
+    const frame = ui.captureCharFrame()
+    expect(frame).toContain('query.trim()')
+    expect(frame.indexOf('Explain the edit')).toBeGreaterThan(frame.indexOf('query.trim()'))
+    expect(frame.indexOf('No additional edits.')).toBeGreaterThan(frame.indexOf('Explain the edit'))
+    expect(frame.match(/query\.trim\(\)/g)).toHaveLength(1)
+  } finally {
+    await ui.dispose()
+    await app.close()
+  }
+})
+
 test('native transcript formats Markdown, C++ snippets and tables without showing fences', async () => {
   const app = new Workspace(new DemoEngine(), { workspace: 'test', branch: '' }, 'es', demoModel)
   await app.start()

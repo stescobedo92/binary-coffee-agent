@@ -21,6 +21,7 @@ const task = z.object({
   elapsedMs: z.number().nonnegative().optional(),
   offset: z.number().int().nonnegative().optional(),
 })
+const file = z.object({ file: label, patch: label, additions: z.number(), deletions: z.number() })
 const turn = z.object({
   prompt: label,
   mode: z.enum(['ask', 'plan', 'agent']).optional(),
@@ -28,11 +29,11 @@ const turn = z.object({
   model,
   text: label,
   tasks: z.array(task),
+  changes: z.array(file).optional(),
   elapsedMs: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
   interrupted: z.boolean().optional(),
 })
-const file = z.object({ file: label, patch: label, additions: z.number(), deletions: z.number() })
 const conversation = z.object({
   id,
   unread: z.boolean(),
@@ -48,7 +49,7 @@ const conversation = z.object({
       z.object({ content: label, status: z.enum(['pending', 'in_progress', 'completed', 'cancelled']) }),
     )
     .optional(),
-  changes: z.array(file),
+  changes: z.array(file).optional(),
   draft: label,
   interrupted: z.boolean(),
 })

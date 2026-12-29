@@ -15,7 +15,7 @@ import {
   useRenderer,
   useTerminalDimensions,
 } from '@opentui/solid'
-import type { TextareaRenderable } from '@opentui/core'
+import type { ScrollBoxRenderable, TextareaRenderable } from '@opentui/core'
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { nextTab, title, type SessionInfo } from '../core/workspace'
 import {
@@ -167,6 +167,19 @@ export function Terminal(props: {
   const turn = () => s().history.at(-1)
   const tasks = () => turn()?.tasks ?? []
   const permission = () => s().permissions[0]
+  const turnFiles = (item: Turn) => {
+    const preview = item === turn() ? permission()?.files : undefined
+    return preview?.length ? preview : diff() ? item.changes : undefined
+  }
+  const sidebarFiles = () => (permission()?.files?.length ? permission()!.files! : s().changes)
+  function revealChange(file: string) {
+    showDiff(true)
+    const history = s().history
+    const index = history.findLastIndex((item) => turnFiles(item)?.some((f) => f.file === file))
+    if (index === -1) return
+    const n = turnFiles(history[index]!)!.findIndex((f) => f.file === file)
+    transcript.scrollChildIntoView('change-' + index + '-' + n, { align: 'start' })
+  }
   const question = () => (permission() ? undefined : s().questions[0])
   let settleQuestion: ((skip: boolean) => void) | undefined
   const tabCount = () => Math.max(1, Math.floor((width() - (sidebar() ? sideWidth() : 0) - 9) / 24))
@@ -186,6 +199,7 @@ export function Terminal(props: {
   const rows = () => Math.max(2, Math.min(9, Math.floor((height() - 12) / rowHeight())))
   const start = () => Math.max(0, index() - rows() + 1)
   let input!: TextareaRenderable
+  let transcript!: ScrollBoxRenderable
   const send = props.app.dispatch.bind(props.app)
   const [frame, tick] = createSignal(0)
   onAnimationTick(
@@ -292,6 +306,7 @@ export function Terminal(props: {
     if (!s().agent || value.length > 64000) return
     input.setText('')
     void send(result)
+    transcript.scrollTo(Infinity)
   }
   function submitPrivate() {
     const id = auth()?.id
@@ -959,6 +974,7 @@ export function Terminal(props: {
               </Show>
             </box>
             <scrollbox
+              ref={transcript}
               flexGrow={1}
               flexBasis={0}
               minHeight={0}
@@ -998,7 +1014,7 @@ export function Terminal(props: {
                 </box>
               </Show>
               <For each={s().history.slice()}>
-                {(item) => (
+                {(item, index) => (
                   <box marginTop={1} gap={1}>
                     <box
                       backgroundColor={theme().panel}
@@ -1013,31 +1029,29 @@ export function Terminal(props: {
                       </text>
                     </box>
                     <Answer item={item} />
+                    <For each={turnFiles(item)}>
+                      {(file, n) => {
+                        const rows = lines(file.patch)
+                        return (
+                          <box id={'change-' + index() + '-' + n()} marginLeft={spacious() ? 4 : 0}>
+                            <CodeBox
+                              block={{
+                                ...file,
+                                source: file.patch,
+                                name: file.file,
+                                language: file.file,
+                                rows: rows.length
+                                  ? rows
+                                  : [{ left: '', right: '', mark: ' ', text: file.patch }],
+                              }}
+                            />
+                          </box>
+                        )
+                      }}
+                    </For>
                   </box>
                 )}
               </For>
-              <Show when={diff() || permission()?.files?.length}>
-                <For each={permission()?.files?.length ? permission()!.files : s().changes}>
-                  {(file) => {
-                    const rows = lines(file.patch)
-                    return (
-                      <box marginLeft={spacious() ? 4 : 0}>
-                        <CodeBox
-                          block={{
-                            ...file,
-                            source: file.patch,
-                            name: file.file,
-                            language: file.file,
-                            rows: rows.length
-                              ? rows
-                              : [{ left: '', right: '', mark: ' ', text: file.patch }],
-                          }}
-                        />
-                      </box>
-                    )
-                  }}
-                </For>
-              </Show>
               <Show when={s().error}>
                 <text fg={theme().minus}>{s().error}</text>
               </Show>
@@ -1228,12 +1242,16 @@ export function Terminal(props: {
                       </For>
                     </scrollbox>
                   </Show>
-                  <Group title={t('Cambios', 'Changes')} count={String(s().changes.length)} />
-                  <Show when={s().changes.length > 0}>
-                    <scrollbox height={Math.min(4, s().changes.length)} scrollX={false} flexShrink={0}>
-                      <For each={s().changes}>
+                  <Group title={t('Cambios', 'Changes')} count={String(sidebarFiles().length)} />
+                  <Show when={sidebarFiles().length > 0}>
+                    <scrollbox
+                      height={Math.min(4, sidebarFiles().length)}
+                      scrollX={false}
+                      flexShrink={0}
+                    >
+                      <For each={sidebarFiles()}>
                         {(f) => (
-                          <text fg={theme().fg} onMouseDown={() => open('diff')}>
+                          <text fg={theme().fg} onMouseDown={() => revealChange(f.file)}>
                             {f.file + '  +' + f.additions + ' −' + f.deletions}
                           </text>
                         )}

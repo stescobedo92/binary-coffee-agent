@@ -14,7 +14,8 @@ export interface SavedSession {
   tokens: number
   history: Turn[]
   todos?: Todo[]
-  changes: Change[]
+  /** Legacy snapshots stored changes outside the conversation turns. */
+  changes?: Change[]
   draft: string
   interrupted: boolean
 }

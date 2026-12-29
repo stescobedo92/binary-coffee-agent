@@ -293,6 +293,8 @@ export class OpenCodeEngine implements Engine {
 
   async send(p: Prompt) {
     if (this.running || !allowed(p.model.id, p.model.provider)) throw Error('Model unavailable')
+    // Fallback patches, like sessions.diff(), belong only to this prompt.
+    this.applied.clear()
     this.running = true
     try {
       const model = { id: p.model.id, providerID: p.model.provider }

@@ -156,6 +156,37 @@ async function testAgent() {
     await page.waitForSelector('#prompt:enabled')
     assert.equal(await page.locator('#log .error').count(), 0)
     assert.equal(await page.locator('.response').last().locator('.step.done').count(), 1)
+    await page.locator('#prompt').fill('Edición de interfaz')
+    await page.keyboard.press('Enter')
+    await page.locator('.response').last().locator('.patch[data-file]').waitFor()
+    await page.locator('[data-action=allow]').click()
+    await page.waitForSelector('#prompt:enabled')
+    const edited = page.locator('.response').nth(3)
+    const file = edited.locator('.patch[data-file] .file')
+    await file.click()
+    await page.locator('#log').evaluate((log) => {
+      log.scrollTop = 0
+    })
+    await page.locator('#prompt').fill('Solo explica el cambio')
+    await page.keyboard.press('Enter')
+    await page.locator('.response').nth(4).locator('.answer').waitFor()
+    await page.waitForSelector('#prompt:enabled')
+    assert.equal(await page.locator('#log .patch[data-file]').count(), 1)
+    assert.equal(await file.getAttribute('aria-expanded'), 'false')
+    assert.equal(await page.locator('.response').last().locator('.patch').count(), 0)
+    assert.ok(
+      await page.locator('#log').evaluate((log) => {
+        const patch = log.querySelector('.patch[data-file]')
+        const prompt = log.querySelectorAll('.prompt')[4]
+        return (
+          patch.getBoundingClientRect().bottom < prompt.getBoundingClientRect().top &&
+          log.scrollHeight - log.scrollTop - log.clientHeight < 4
+        )
+      }),
+    )
+    await page.locator('[data-action=showDiff]').click()
+    assert.equal(await file.getAttribute('aria-expanded'), 'true')
+    console.log('PASS follow-up below the previous diff, autoscroll and Changes link')
   } finally {
     agent.stdin.end()
     await page.close()
@@ -269,6 +300,7 @@ try {
       }))
       s.todos = entries.map((i) => ({ content: 'Deliverable ' + i, status: 'pending' }))
       s.changes = entries.map((i) => ({ ...s.changes[0], file: 'src/search-' + i + '.ts' }))
+      s.history[0].changes = s.changes
       s.skills = entries.map((i) => ({ id: String(i), name: 'review-' + i, description: 'Review' }))
       s.services = entries.map((i) => ({ name: 'db-' + i, status: 'connected' }))
       s.sessions = entries.map((i) => ({ ...s.sessions[0], id: String(i), title: 'Task ' + i }))
@@ -309,6 +341,7 @@ try {
       snapshot.state.history = snapshot.state.history.slice(0, 1)
       snapshot.state.engine = 'OpenCode'
       snapshot.state.changes = []
+      snapshot.state.history[0].changes = []
       snapshot.state.history[0].tasks = []
       snapshot.state.history[0].text = [
         '## Ejemplo',

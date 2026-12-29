@@ -29,10 +29,19 @@ export interface Turn {
   model: Model
   text: string
   tasks: Task[]
+  changes?: Change[]
   elapsedMs?: number
   outputTokens?: number
   interrupted?: boolean
 }
+// The sidebar links to the latest edit of each file. The transcript keeps
+// every version on the turn that produced it, even after a later edit.
+function latestChanges(history: Turn[]) {
+  const files = new Map<string, Change>()
+  for (const turn of history) for (const change of turn.changes ?? []) files.set(change.file, change)
+  return [...files.values()]
+}
+
 export interface State extends Catalog, ProjectLocation {
   engine: string
   lang: Language
@@ -115,6 +124,17 @@ export class Session {
       this.previousModel = saved.model
       this.preferred ??= saved.model && keyOf(saved.model)
       const last = saved.history.at(-1)
+      // Older saves only kept one session-wide list, sometimes even after
+      // follow-up questions. Recover it once, preferring a confirmed edit.
+      if (last && saved.changes?.length && !saved.history.some((turn) => turn.changes)) {
+        const owner = saved.history.findLast((turn) =>
+          turn.tasks.some(
+            (t) => t.status === 'done' && /^(patch|apply_patch|write|edit|multiedit)$/.test(t.name),
+          ),
+        )
+        const target = owner ?? last
+        target.changes = saved.changes
+      }
       if (saved.interrupted && last) {
         last.interrupted = true
         for (const task of last.tasks) if (task.status === 'running') task.status = 'failed'
@@ -126,14 +146,14 @@ export class Session {
         todos: saved.todos ?? [],
         tokens: saved.tokens,
         history: saved.history,
-        changes: saved.changes,
+        changes: latestChanges(saved.history),
         draft: saved.draft,
       })
     }
   }
 
   snapshot(id: string, unread: boolean): SavedSession {
-    const { agent, model, mode, tokens, history, changes, draft, busy } = this.state
+    const { agent, model, mode, tokens, history, draft, busy } = this.state
     return {
       id,
       unread,
@@ -144,7 +164,6 @@ export class Session {
       tokens,
       history,
       todos: this.state.todos,
-      changes,
       draft,
       reference: this.reference,
       interrupted: busy,
@@ -263,7 +282,10 @@ export class Session {
         s.thinking = e.active
         break
       case 'changes':
-        s.changes = e.files
+        if (turn && s.busy && (e.files.length || turn.changes)) {
+          turn.changes = e.files
+          s.changes = latestChanges(s.history)
+        }
         break
       case 'finished':
         if (turn && s.startedAt) turn.elapsedMs = Math.max(0, Date.now() - s.startedAt)

@@ -192,11 +192,9 @@ cancel.onclick = () => {
   void sync({ type: 'cancelAuth' })
 }
 const offsets = new Map<string, number>()
-const collapsed = new Set<string>()
 const foldedCode = new Set<string>()
 let files: string[] = []
 let rev = -1
-let expanded = true
 let current: Menu = 'commands'
 let index = 0
 let sending = false
@@ -383,10 +381,9 @@ function comparison(rows: CodeBlock['rows'], language: string) {
   }
   return code
 }
-function codeBox(f: CodeBlock, key?: string) {
-  const plain = !!key && !f.additions && !f.deletions
-  const id = key ?? state.active + '/patch/' + f.name
-  const open = key ? !foldedCode.has(key) : expanded
+function codeBox(f: CodeBlock, id: string, change = false) {
+  const plain = !change && !f.additions && !f.deletions
+  const open = !foldedCode.has(id)
   const file = node(
     'button',
     'file',
@@ -413,32 +410,28 @@ function codeBox(f: CodeBlock, key?: string) {
       f.source,
       plain ? t('Copiar código', 'Copy code') : t('Copiar cambios', 'Copy diff'),
       () => {
-        if (key) foldedCode.delete(key)
-        else {
-          expanded = true
-          collapsed.delete(state.active)
-          transcript(false)
-          return
-        }
+        foldedCode.delete(id)
         redraw('.tools button:last-child')
       },
     ),
     ...counts,
   )
-  const box = node('div', 'patch' + (key ? ' snippet' : '') + (plain ? ' example' : ''), bar)
+  const box = node('div', 'patch' + (change ? '' : ' snippet') + (plain ? ' example' : ''), bar)
+  if (change) {
+    box.dataset.file = f.name
+    box.dataset.changeKey = id
+  }
   function redraw(selector: string) {
-    const next = codeBox(f, key)
+    const next = codeBox(f, id, change)
     box.replaceWith(next)
     next.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
   }
-  if (!key) file.dataset.action = 'diff'
-  if (key) {
+  if (!change)
     file.title = t('Vista previa del código · No modifica archivos', 'Code preview · No file changes')
-    file.onclick = () => {
-      if (open) foldedCode.add(key)
-      else foldedCode.delete(key)
-      redraw('.file')
-    }
+  file.onclick = () => {
+    if (open) foldedCode.add(id)
+    else foldedCode.delete(id)
+    redraw('.file')
   }
   if (!open) return box
   if (rawViews.has(id)) {
@@ -470,10 +463,12 @@ function codeBox(f: CodeBlock, key?: string) {
   box.append(code)
   return box
 }
-function patch(f: Change) {
-  const box = codeBox({ ...f, source: f.patch, rows: lines(f.patch), name: f.file, language: f.file })
-  box.dataset.file = f.file
-  return box
+function patch(f: Change, key: string) {
+  return codeBox(
+    { ...f, source: f.patch, rows: lines(f.patch), name: f.file, language: f.file },
+    key + '/patch/' + f.file,
+    true,
+  )
 }
 function inlineText(runs: Run[]) {
   const content = document.createDocumentFragment()
@@ -635,10 +630,12 @@ function transcript(autoscroll = true) {
       if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
     }
     if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
-    if (turn === state.history.at(-1)) {
-      const ask = state.permissions[0]
-      const changes = ask?.files?.length ? ask.files : state.changes
-      for (const f of changes) reply.append(patch(f))
+    const latest = turn === state.history.at(-1)
+    const ask = latest ? state.permissions[0] : undefined
+    const changes = ask?.files?.length ? ask.files : (turn.changes ?? [])
+    for (const f of changes)
+      reply.append(patch(f, ask?.files?.length ? key + '/request/' + ask.id : key))
+    if (latest) {
       if (ask) {
         const tool = turn.tasks.find(
           (task) =>
@@ -1231,8 +1228,8 @@ async function sync(action?: TabAction) {
     const upgrading = state && state.engine !== data.state.engine
     const first = !state || upgrading
     const switched = state && state.active !== data.state.active
+    const newTurn = !first && !switched && data.state.history.length > state.history.length
     if (upgrading) {
-      collapsed.clear()
       foldedCode.clear()
       rawViews.clear()
       openActivities.clear()
@@ -1246,7 +1243,6 @@ async function sync(action?: TabAction) {
     if (switched) {
       offsets.set(state.active, log.scrollTop)
       input.value = data.state.draft ?? ''
-      expanded = !collapsed.has(data.state.active)
       if (!upgrading) dialog.close()
       shell.classList.remove('show-side')
     }
@@ -1257,6 +1253,7 @@ async function sync(action?: TabAction) {
     draw()
     if (signedIn && dialog.open && current === 'connect') command('models')
     if (switched) log.scrollTop = offsets.get(state.active) ?? log.scrollHeight
+    else if (newTurn) log.scrollTop = log.scrollHeight
     if (focus && !dialog.open && !boardOpen() && !input.disabled) input.focus()
   } catch {
     el('status').textContent = state?.lang === 'es' ? 'Sesión desconectada' : 'Disconnected'
@@ -1406,19 +1403,25 @@ function command(key: string, file?: string) {
       void sync(nextMode(state.mode))
       break
     case 'diff':
-    case 'showDiff':
-      expanded = key === 'showDiff' || !expanded
-      if (expanded) collapsed.delete(state.active)
-      else collapsed.add(state.active)
-      transcript()
+    case 'showDiff': {
+      const boxes = () => Array.from(log.querySelectorAll<HTMLElement>('.patch[data-file]'))
       if (key === 'showDiff') {
         shell.classList.remove('show-side')
-        const boxes = log.querySelectorAll<HTMLElement>('.patch[data-file]')
-        Array.from(boxes)
-          .find((box) => box.dataset.file === file)
-          ?.scrollIntoView({ block: 'center' })
+        const latest = () => boxes().findLast((box) => box.dataset.file === file)
+        const id = latest()?.dataset.changeKey
+        if (id && foldedCode.delete(id)) transcript(false)
+        latest()?.scrollIntoView({ block: 'center' })
+      } else {
+        const ids = boxes().map((box) => box.dataset.changeKey!)
+        const expand = ids.some((id) => foldedCode.has(id))
+        for (const id of ids) {
+          if (expand) foldedCode.delete(id)
+          else foldedCode.add(id)
+        }
+        transcript()
       }
       break
+    }
     case 'panel':
       if (boardOpen()) return toggleBoard(false)
       shell.classList.toggle(small.matches ? 'show-side' : 'hide-side')

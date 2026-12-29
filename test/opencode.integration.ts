@@ -50,6 +50,7 @@ const questionTool = {
   },
 }
 let askedInUI = false
+let editedInUI = false
 let language = ''
 let mcpName: string | undefined
 const server = Bun.serve({
@@ -72,6 +73,10 @@ const server = Bun.serve({
     if (!askedInUI && body.includes('Pregunta de interfaz')) {
       askedInUI = true
       nextTool = questionTool
+    }
+    if (!editedInUI && body.includes('Edición de interfaz')) {
+      editedInUI = true
+      edit = true
     }
     if (body.includes('espresso-ready-CostaRica')) brewResult = true
     if (body.includes('explanations in Spanish')) language = 'es'
@@ -206,6 +211,8 @@ async function exerciseAgentUI() {
     console.log(ui.url)
     await Bun.stdin.text()
     assert(brewResult)
+    assert.equal(await Bun.file(target).text(), 'two\n')
+    await Bun.write(target, 'one\n')
     console.log('OK · UI Chat to Agent · visible MCP call · approval · tool result')
   } finally {
     brew = false
@@ -346,7 +353,15 @@ try {
     await until(() => !app.state.busy)
     assert.equal((await Bun.file(target).text()).trim(), allow ? 'two' : 'one')
     if (allow) assert.match(app.state.changes[0]?.patch ?? '', /-one\n\+two/)
+    assert.equal(app.state.history.at(-1)?.changes?.length ?? 0, allow ? 1 : 0)
   }
+  const editTurn = app.state.history.at(-1)!
+  await app.dispatch({ type: 'send', text: 'Explain the change without editing' })
+  await until(() => !app.state.busy)
+  assert.equal(app.state.history.at(-1)?.changes?.length ?? 0, 0)
+  assert.equal(app.state.changes[0], editTurn.changes?.[0])
+  assert.match(editTurn.changes?.[0]?.patch ?? '', /-one\n\+two/)
+  console.log('OK · edit stays on its originating turn after a follow-up')
   await Bun.write(target, 'one\n')
   for (const mode of ['ask', 'plan']) {
     await app.dispatch({ type: 'mode', value: mode })

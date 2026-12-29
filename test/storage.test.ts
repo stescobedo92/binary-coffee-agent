@@ -77,6 +77,8 @@ test('restart isolates projects and engines, restores order, selected tab and cl
     expect(app.state.busy).toBe(false)
     await app.dispatch({ type: 'select', id: '1' })
     expect(app.state.history[0]?.prompt).toContain('@search.ts')
+    expect(app.state.history[0]?.changes?.[0]?.file).toBe('src/search.ts')
+    expect(app.state.changes).toEqual(app.state.history[0]?.changes)
     expect(app.state.mode).toBe('agent')
     expect(app.state.todos.map((item) => item.status)).toEqual(['completed', 'completed', 'completed'])
     expect(app.state.draft).toBe('pendiente café')

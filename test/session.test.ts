@@ -94,6 +94,35 @@ describe('selection and authorization', () => {
   })
 })
 
+test('legacy changes stay with the successful edit after a failed attempt and a restart', async () => {
+  const app = await init(demoModel)
+  await app.dispatch({ type: 'send', text: 'edit file' })
+  await app.dispatch({ type: 'reply', id: app.state.permissions[0]!.id, allow: true })
+  const saved = app.snapshot('1', false)
+  const edit = saved.history[0]!
+  saved.changes = edit.changes
+  delete edit.changes
+  edit.tasks = [{ id: '1', name: 'patch', status: 'done' }]
+  saved.history.push({
+    ...edit,
+    prompt: 'other file',
+    tasks: [{ id: '2', name: 'patch', status: 'failed' }],
+  })
+  await app.close()
+  const restored = new Session(
+    new DemoEngine(),
+    { workspace: 'test', branch: '' },
+    'en',
+    demoModel,
+    saved,
+  )
+  expect(restored.state.history[0]?.changes?.[0]?.file).toBe('src/search.ts')
+  expect(restored.state.history[1]?.changes).toBeUndefined()
+  expect(restored.snapshot('1', false).changes).toBeUndefined()
+  expect(restored.state.changes).toEqual(saved.changes)
+  await restored.close()
+})
+
 test('closing tabs never removes sessions, steals a permission, or creates duplicates', async () => {
   const app = new Workspace(new DemoEngine(), { workspace: 'test', branch: '' }, 'es', demoModel)
   await app.start()
