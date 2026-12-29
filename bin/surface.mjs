@@ -4,6 +4,7 @@ import { bindAuth, localBrowser, restrict } from './browser.mjs'
 // Keep the browser sandbox and its temporary profile independent of Bun.
 export function connectSurface(child) {
   let browser, page, capture, timer
+  let decisionFocused = false
   let dirty = false,
     painting = false,
     closed = false
@@ -89,7 +90,7 @@ export function connectSurface(child) {
     }
     await page.exposeBinding('copyCoffee', ({ frame }, text) => requestClipboard(frame, 'copy', text))
     await page.exposeBinding('pasteCoffee', ({ frame }) => requestClipboard(frame, 'paste-image'))
-    await bindAuth(page, () => {
+    await bindAuth(page, url, () => {
       if (child.connected) child.send('open-auth', () => {})
     })
     page.on('close', stop)
@@ -98,7 +99,10 @@ export function connectSurface(child) {
     await page.goto(url, { timeout: 8000 })
     await page.waitForSelector('#startup:not([hidden]), #tabs [aria-selected=true]', { timeout: 8000 })
     capture = await context.newCDPSession(page)
-    await page.exposeFunction('refreshTerminal', schedule)
+    await page.exposeFunction('refreshTerminal', (focused) => {
+      decisionFocused = focused
+      schedule()
+    })
     await page.evaluate(async (motion) => {
       await document.fonts.ready
       await Promise.all(Array.from(document.images, (i) => i.decode().catch(() => {})))
@@ -107,7 +111,7 @@ export function connectSurface(child) {
         if (frame) return
         frame = requestAnimationFrame(() => {
           frame = 0
-          void window.refreshTerminal()
+          void window.refreshTerminal(!!document.activeElement?.closest('#log .decision'))
         })
       }
       new MutationObserver(notify).observe(document.body, {
@@ -151,6 +155,15 @@ export function connectSurface(child) {
         await page.setViewportSize({ width: input.width, height: input.height })
         break
       case 'insert':
+        // insertText skips keydown. Move typing back to the composer once,
+        // without an extra browser round trip for every character.
+        if (decisionFocused) {
+          await page.evaluate(() => {
+            if (document.activeElement?.closest('#log .decision'))
+              document.getElementById('prompt')?.focus({ preventScroll: true })
+          })
+          decisionFocused = false
+        }
         await page.keyboard.insertText(input.text)
         break
       case 'image':
@@ -163,7 +176,12 @@ export function connectSurface(child) {
         await page.keyboard.press(input.key).catch(() => {})
         break
       case 'click':
-        await page.mouse.click(input.x, input.y)
+        if (input.ctrl) await page.keyboard.down('Control')
+        try {
+          await page.mouse.click(input.x, input.y)
+        } finally {
+          if (input.ctrl) await page.keyboard.up('Control')
+        }
         break
       case 'scroll':
         await page.mouse.move(input.x, input.y)

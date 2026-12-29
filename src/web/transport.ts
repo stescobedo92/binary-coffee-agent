@@ -1,4 +1,5 @@
 import { Workspace, type TabAction, type ViewState } from '../core/workspace'
+import type { GitRequest, GitResult } from '../core/git'
 import { DemoEngine, demoFiles, demoModel, seedDemo } from '../engines/demo'
 
 interface Snapshot {
@@ -8,6 +9,7 @@ interface Snapshot {
   motion: boolean
 }
 interface Transport {
+  git?(session: string, request: GitRequest): Promise<GitResult>
   live: boolean
   image(session: string, id: string): Promise<Blob>
   icon(id: string, light: boolean): string
@@ -23,6 +25,19 @@ export function connect(): Transport {
   let cache: Snapshot | undefined
   return {
     live: true,
+    async git(session, request) {
+      const res = await fetch('/git', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'X-Bncf-Session': session,
+        },
+        body: JSON.stringify(request),
+      })
+      if (!res.ok) throw Error('Git unavailable')
+      return await res.json()
+    },
     async image(session, id) {
       const res = await fetch('/image/' + encodeURIComponent(id), {
         headers: {

@@ -54,19 +54,19 @@ test('Sixel display maps clicks, editor input and keyboard shortcuts, F2 keeps t
     expect(events).toContainEqual({ type: 'key', key: 'Enter' })
     expect(events).toContainEqual({ type: 'key', key: '/' })
     expect(events).toContainEqual({ type: 'insert', text: 'café' })
-    expect(events).toContainEqual({ type: 'click', x: 84, y: 248 })
+    expect(events).toContainEqual({ type: 'click', x: 84, y: 248, ctrl: false })
     density = 1.25
     await ui.mockMouse.click(10, 15)
     expect(events.slice(-2)).toEqual([
-      { type: 'click', x: 84, y: 248 },
-      { type: 'click', x: 84, y: 248 },
+      { type: 'click', x: 84, y: 248, ctrl: false },
+      { type: 'click', x: 84, y: 248, ctrl: false },
     ])
     ui.resize(269, 64)
     await ui.renderOnce()
     await Bun.sleep(165)
     expect(events).toContainEqual({ type: 'resize', width: 2152, height: 1024, scale: 1.25 })
-    await ui.mockMouse.click(134, 16)
-    expect(events.at(-1)).toEqual({ type: 'click', x: 1076, y: 264 })
+    await ui.mockMouse.click(134, 16, 0, { modifiers: { ctrl: true } })
+    expect(events.at(-1)).toEqual({ type: 'click', x: 1076, y: 264, ctrl: true })
     ui.mockInput.pressKey('F2')
     expect(events.at(-1)).toEqual({ type: 'flush' })
     bridge.saved?.()

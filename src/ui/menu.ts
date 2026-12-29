@@ -192,22 +192,44 @@ export function activityHeading(tasks: Task[], lang: Language) {
   }
 }
 
+// A progress update can end by announcing the same action again. Only trim
+// that last sentence when its verb and a specific target were already named.
+function progressText(text: string, plans: Map<string, Set<string>>) {
+  if (/[\r\n?!]|\x60\x60|\b(if|unless|but|except|si|pero|salvo)\b/i.test(text)) return text
+  const intent =
+    /(?:^|(?<=[.])\s+)(?:(?:next|now|then|ahora|luego|después),?\s+)?(?:i(?:['’]ll| will)|voy a)\s+([\p{L}]+)\s+(.+)$/iu.exec(
+      text,
+    )
+  if (!intent || /[.]\s/.test(intent[2]!)) return text
+  const verb = intent[1]!.toLowerCase()
+  const targets = intent[2]!.match(/\x60[^\x60]+\x60|\b\d+(?:\.\d+)?\b|\b[A-Z][a-z]{3,}\b/gu) ?? []
+  const known = plans.get(verb)
+  if (known && targets.length && targets.every((target) => known.has(target)))
+    return text.slice(0, intent.index)
+  plans.set(verb, new Set(targets))
+  return text
+}
+
 // Offset and task boundaries keep the original Markdown intact for copying.
 // A change of active todo can split a run even without intervening prose.
 export function turnParts(turn: Turn) {
   const parts: (string | Task[])[] = []
   let cursor = 0
   let previous = ''
+  const plans = new Map<string, Set<string>>()
   for (const task of turn.tasks) {
     const offset = Math.max(cursor, Math.min(task.offset ?? turn.text.length, turn.text.length))
     if (offset > cursor) {
       const text = turn.text.slice(cursor, offset)
-      // Suppress only an identical, repeated progress paragraph between
-      // tool groups. Keep the original transcript and final answer intact.
+      // Fold repeated progress between tools, leaving the stored transcript
+      // and final answer intact.
       const paragraph = text.trim()
       const repeated =
         previous === paragraph && !paragraph.includes('\n\n') && !paragraph.includes('```')
-      if (paragraph && !repeated) parts.push(text)
+      if (paragraph && !repeated) {
+        const visible = progressText(paragraph, plans)
+        if (visible) parts.push(visible === paragraph ? text : visible)
+      }
       if (paragraph) previous = paragraph
     }
     const last = parts.at(-1)
@@ -448,7 +470,11 @@ export function menu(
     case 'repos':
       hint = t('Selecciona un repositorio para copiar su ruta.', 'Select a repository to copy its path.')
       for (const repo of s.repositories ?? [])
-        choices.push({ name: repo.name + '  ·  ' + repo.branch, note: repo.path, copyPath: repo.path })
+        choices.push({
+          name: repo.name + '  ·  ' + repo.branch,
+          note: repo.displayPath ?? repo.path,
+          copyPath: repo.path,
+        })
       if (!choices.length) {
         hint = t('No se encontró Git en esta carpeta.', 'No Git repository in this folder.')
         if (s.path) choices.push({ name: s.workspace, note: s.path, copyPath: s.path })
@@ -685,6 +711,7 @@ export function filter(choices: Choice[], query: string) {
   const matches = choices.filter(
     (c) =>
       (c.name + ' ' + (c.note ?? '')).toLowerCase().includes(q) ||
+      c.copyPath?.toLowerCase().includes(q) ||
       c.methods?.some((m) => (m.provider + ' ' + m.method).toLowerCase().includes(q)),
   )
   // A typed slash command takes precedence over a match in another description.

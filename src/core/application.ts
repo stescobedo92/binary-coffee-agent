@@ -11,6 +11,7 @@ export class Application implements Client {
   private challenge?: string
   private browser?: ViewState['browser']
   private startup?: Startup
+  private trusted = false
   constructor(
     private workspace: Workspace,
     private activate?: () => Workspace,
@@ -28,6 +29,7 @@ export class Application implements Client {
     return {
       ...this.workspace.state,
       startup: this.startup,
+      canManageGit: this.trusted,
       canActivate: !!this.activate,
       browser: this.browser,
     }
@@ -86,6 +88,7 @@ export class Application implements Client {
       this.publish()
       try {
         await this.project.open(action.choice === 'trust')
+        this.trusted = action.choice === 'trust'
       } finally {
         this.startup = undefined
         this.project = undefined

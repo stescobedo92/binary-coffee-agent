@@ -16,7 +16,7 @@ export async function openWindow({ url, motion }, child) {
   try {
     await restrict(context, url)
     const page = context.pages()[0] ?? (await context.newPage())
-    await bindAuth(page, () => send('open-auth'))
+    await bindAuth(page, url, () => send('open-auth'))
     await page.exposeFunction('exitCoffee', close)
     await page.addInitScript(() => {
       document.addEventListener('keydown', (e) => {

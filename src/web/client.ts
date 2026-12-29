@@ -1,9 +1,16 @@
-import { markdown, type Run, type Block } from '../ui/markdown'
+import { markdown, promptRuns, type Run, type Block } from '../ui/markdown'
 import { highlight, type CodeBlock } from '../ui/code'
 import { ago, checkLabel, grouped, groupLabel, groupOf } from '../core/review'
 import { localizedView } from '../engines/demo'
 import { lines, splitRows, type SplitLine } from '../ui/diff'
+import {
+  permissionAllow,
+  permissionConsequence,
+  permissionHeat,
+  permissionTargets,
+} from '../ui/permission'
 import { connect } from './transport'
+import { gitDialog } from './git'
 import { attachments } from './attachments'
 import { imageLabel } from '../core/images'
 import { queueLimit } from '../core/session'
@@ -498,6 +505,15 @@ function patch(f: Change, key: string, mounted?: Map<string, HTMLElement>) {
     true,
   )
 }
+function externalLink(href: string, cls: string, child: Child) {
+  const link = node('a', cls, child)
+  link.href = href
+  link.dataset.external = ''
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  link.title = href
+  return link
+}
 function inlineText(runs: Run[]) {
   const content = document.createDocumentFragment()
   for (const run of runs) {
@@ -506,11 +522,7 @@ function inlineText(runs: Run[]) {
     if (run.bold) part = node('strong', '', part)
     if (run.italic) part = node('em', '', part)
     if (run.strike) part = node('del', '', part)
-    if (run.link) {
-      const label = span('link md-link', part)
-      label.title = run.link
-      part = label
-    }
+    if (run.link) part = externalLink(run.link, 'link md-link', part)
     content.append(part)
   }
   return content
@@ -699,8 +711,12 @@ function transcript(autoscroll = true, force = false) {
       prefix && turn.prompt.startsWith(prefix)
         ? turn.prompt.slice(prefix.length).trimStart()
         : turn.prompt
-    for (const part of text.split(/(@[\w./-]+)/g))
-      prompt.append(part.startsWith('@') ? span('link', part) : part)
+    for (const run of promptRuns(text)) {
+      if (run.link) prompt.append(externalLink(run.link, 'link md-link', run.text))
+      else
+        for (const part of run.text.split(/(@[\w./-]+)/g))
+          prompt.append(part.startsWith('@') ? span('link', part) : part)
+    }
     const key = state.active + '/' + turnIndex
     const reply = node('div', 'reply')
     const meta = node('span', 'turn-heading', identity(turn.model))
@@ -722,8 +738,9 @@ function transcript(autoscroll = true, force = false) {
     if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
     const latest = turn === state.history.at(-1)
     const ask = latest ? state.permissions[0] : undefined
+    const changes = ask ? permissionTargets(ask) : []
     for (const f of turn.changes ?? []) reply.append(patch(f, key, mounted))
-    if (ask) for (const f of ask.files ?? []) reply.append(patch(f, key + '/request/' + ask.id))
+    if (ask) for (const f of changes) reply.append(patch(f, key + '/request/' + ask.id))
     if (latest) {
       if (ask) {
         const tool = turn.tasks.find(
@@ -732,20 +749,27 @@ function transcript(autoscroll = true, force = false) {
             waitingForApproval(state, task) &&
             (task.id === ask.taskID || task.name === ask.action),
         )
-        const details = tool
-          ? [
-              t('Permitir una llamada a ', 'Allow one call to ') + taskName(tool) + '?',
-              ask.details !== '*' ? ask.details : '',
-            ]
-              .filter(Boolean)
-              .join('\n')
-          : [ask.action, ask.details].filter(Boolean).join(' · ')
+        const heat = permissionHeat(ask.action, changes.length)
+        const additions = changes.reduce((n, f) => n + f.additions, 0)
+        const sentence =
+          tool && heat === 'run'
+            ? t('Va a llamar a ', 'This will call ') + taskName(tool) + t(' una vez', ' once')
+            : permissionConsequence(heat, changes.length, t)
+        const allow = button('allow', 'primary', permissionAllow(heat, t))
+        if (heat === 'edit' && additions) allow.append(' +' + additions)
+        allow.append('  ↵')
+        allow.setAttribute('aria-keyshortcuts', 'Enter Control+Enter')
+        const kept =
+          (heat !== 'edit' || !changes.length) && ask.details && ask.details !== '*'
+            ? [node('div', 'details', ask.details)]
+            : []
         reply.append(
-          node('div', 'details', details),
+          node('p', 'consequence', sentence),
+          ...kept,
           node(
             'div',
-            'decision',
-            button('allow', 'primary', t('Permitir una vez', 'Allow once'), '  Ctrl ↵'),
+            'decision ' + heat,
+            allow,
             button('deny', 'muted', t('Rechazar', 'Reject'), '  Esc'),
           ),
         )
@@ -763,10 +787,10 @@ function transcript(autoscroll = true, force = false) {
       )
     if (!inActivity) reply.append(meta)
     content.append(
-      node('div', 'prompt', node('b', '', '❯'), prompt),
+      node('div', 'prompt' + (ask ? ' pending' : ''), node('b', '', '❯'), prompt),
       node(
         'div',
-        'turn response',
+        'turn response' + (ask ? ' pending' : ''),
         reply.firstElementChild?.matches('.event') ? span('') : span('dot', '●'),
         reply,
       ),
@@ -790,6 +814,14 @@ const infoPanel = el('info')
 const boardOpen = () => infoPanel.classList.contains('board')
 let selectedSession: string | undefined
 let deleteTarget: string | undefined
+function confirmDelete(id: string) {
+  deleteTarget = id
+  current = 'delete'
+  query.value = ''
+  dialog.showModal()
+  list(true)
+  el('options').querySelector('button')?.focus()
+}
 let overviewOffset = 0
 function toggleBoard(open: boolean, panel = 'sessions') {
   if (dialog.open) dialog.close()
@@ -928,14 +960,7 @@ function sessionList(reveal = false) {
         remove.dataset.id = item.id
         remove.title = t('Eliminar sesión', 'Delete session') + ' · ' + title(item, state.lang)
         remove.setAttribute('aria-label', remove.title)
-        remove.onclick = () => {
-          deleteTarget = item.id
-          current = 'delete'
-          query.value = ''
-          dialog.showModal()
-          list(true)
-          el('options').querySelector('button')?.focus()
-        }
+        remove.onclick = () => confirmDelete(item.id)
         content.append(node('div', 'session-row', row, remove))
       }
   }
@@ -1050,13 +1075,13 @@ function navigation() {
       const entry = entries.get(id)!
       const tab = node('div', 'tab' + (state.active === id ? ' active' : ''), renderTab(entry))
       tab.setAttribute('role', 'presentation')
-      if (state.open.length > 1) {
-        const close = button('close', 'close', '×')
-        close.title = t('Cerrar pestaña', 'Close tab') + ' · ' + title(entry, state.lang)
-        close.setAttribute('aria-label', close.title)
-        close.dataset.id = id
-        tab.append(close)
-      }
+      const close = node('button', 'close', '×')
+      close.title =
+        t('Cerrar y eliminar sesión', 'Close and delete session') + ' · ' + title(entry, state.lang)
+      close.setAttribute('aria-label', close.title)
+      close.dataset.id = id
+      close.onclick = () => confirmDelete(id)
+      tab.append(close)
       return tab
     }),
   )
@@ -1525,29 +1550,64 @@ function drawControls() {
   el<HTMLButtonElement>('effort').disabled = state.busy
   el('effort').title = t('Esfuerzo del modelo', 'Model effort')
   input.disabled = state.loading
-  if (state.busy) {
-    input.placeholder = t(
-      'Escribe otro mensaje · Enter para ponerlo en cola',
-      'Type a follow-up · Enter to queue',
-    )
+}
+function paintAwaiting() {
+  const ask = state.permissions[0]
+  const files = ask ? permissionTargets(ask) : []
+  const heat = ask ? permissionHeat(ask.action, files.length) : ''
+  document.body.classList.toggle('awaiting', !!ask)
+  if ((document.body.dataset.heat ?? '') !== heat) document.body.dataset.heat = heat
+  input.placeholder = ask
+    ? t('Hay una decisión pendiente', 'A decision is waiting')
+    : state.busy
+      ? t('Escribe otro mensaje · Enter para ponerlo en cola', 'Type a follow-up · Enter to queue')
+      : t('Escribe una instrucción o usa / para explorar', 'Type a message or use / to explore')
+}
+// The last turn is replaced as tools stream. Restore a focused decision on
+// redraw, but never take focus back from someone typing a follow-up.
+let focusedRequest = ''
+function focusPermission(previous?: string) {
+  const request = state.permissions[0]
+  if (!request) {
+    focusedRequest = ''
+    if (previous) input.focus({ preventScroll: true })
+    return false
   }
+  if (document.querySelector('dialog[open]')) return false
+  const key = state.active + '/' + request.id
+  const fresh = focusedRequest !== key
+  if (!fresh && !previous) return false
+  const target = fresh || previous !== 'deny' ? 'allow' : 'deny'
+  const control = log.querySelector<HTMLButtonElement>(`[data-action="${target}"]`)
+  if (!control) return false
+  focusedRequest = key
+  if (control !== document.activeElement) control.focus({ preventScroll: true })
+  if (fresh) control.scrollIntoView({ block: 'nearest' })
+  return true
 }
 function draw() {
   if (startup.hidden === !!state.startup) startup.hidden = !state.startup
   if (workspaceFrame.hidden !== !!state.startup) workspaceFrame.hidden = !!state.startup
-  if (state.startup) return drawStartup()
+  if (state.startup) {
+    document.body.classList.remove('awaiting')
+    delete document.body.dataset.heat
+    return drawStartup()
+  }
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   drawControls()
+  paintAwaiting()
   pictures.draw()
   updateSendButton()
   progress()
   navigation()
   drawQueue()
+  const decision = log.querySelector<HTMLButtonElement>('.decision button:focus')?.dataset.action
   transcript()
   drawQuestions()
   if (stick) log.scrollTop = log.scrollHeight
   sidebar()
   if (dialog.open) list()
+  focusPermission(decision)
 }
 
 async function sync(action?: TabAction) {
@@ -1594,9 +1654,19 @@ async function sync(action?: TabAction) {
       watchTimer = setTimeout(watch, 30)
     }
     if (signedIn && dialog.open && current === 'connect') command('models')
-    if (switched) log.scrollTop = offsets.get(state.active) ?? log.scrollHeight
+    if (switched)
+      log.scrollTop = state.permissions.length
+        ? log.scrollHeight
+        : (offsets.get(state.active) ?? log.scrollHeight)
     else if (newTurn) log.scrollTop = log.scrollHeight
-    if (!state.startup && (focus || first) && !dialog.open && !boardOpen() && !input.disabled)
+    if (
+      !state.startup &&
+      !state.permissions.length &&
+      (focus || first) &&
+      !dialog.open &&
+      !boardOpen() &&
+      !input.disabled
+    )
       input.focus()
   } catch {
     if (state?.startup) el('trustTitle').textContent = t('Sesión desconectada', 'Disconnected')
@@ -1615,6 +1685,54 @@ function switchMethod(i: number, method: Connection) {
   index = i
   list()
   query.focus({ preventScroll: true })
+}
+function repositoryControls(path: string) {
+  const repo = state.repositories?.find((item) => item.path === path)
+  const tools = node('div', 'repo-tools')
+  tools.setAttribute('role', 'group')
+  tools.setAttribute('aria-label', repo?.name ?? state.workspace)
+  const noGit = t('Sin repositorio Git', 'No Git repository')
+  const base = repo?.github && 'https://github.com/' + repo.github
+  for (const [id, label, suffix] of [
+    ['github', t('Abrir en GitHub', 'Open on GitHub'), ''],
+    ['pull', 'Pull requests', '/pulls'],
+  ] as const) {
+    const glyph = id === 'github' ? icon(id) : symbolIcon(id)
+    const control = base ? externalLink(base + suffix, '', glyph) : node('button', '', glyph)
+    control.setAttribute('aria-label', label)
+    control.title = label
+    if (control instanceof HTMLButtonElement) {
+      control.disabled = true
+      control.title += ' · ' + (repo ? t('Sin origen de GitHub', 'No GitHub origin') : noGit)
+    }
+    tools.append(control)
+  }
+  const execute = transport.git
+  for (const [action, glyph, label] of [
+    ['fetch', 'git-fetch', 'Fetch'],
+    ['push', 'git-push', 'Push'],
+    ['pull', 'git-pull', 'Pull'],
+    ['switch', 'branch', t('Cambiar rama', 'Switch branch')],
+  ] as const) {
+    const control = actionIcon(glyph, label)
+    let reason = ''
+    if (!repo) reason = noGit
+    else if (!state.canManageGit || !execute)
+      reason = t('Requiere una carpeta de confianza', 'Requires a trusted folder')
+    else if (action !== 'switch' && !repo.hasOrigin) reason = t('Falta origin', 'No origin remote')
+    else if ((action === 'push' || action === 'pull') && repo.detached) reason = 'Detached HEAD'
+    else if (state.sessions.some((s) => s.locked))
+      reason = t('Hay una tarea en curso', 'Work in progress')
+    if (reason) {
+      control.disabled = true
+      control.title += ' · ' + reason
+    } else if (repo && execute) {
+      control.onclick = () =>
+        gitDialog(repo, action, label, state.active, execute, t, state.engine === 'Demo')
+    }
+    tools.append(control)
+  }
+  return tools
 }
 function list(reset = false) {
   const { title, hint, choices: all } = pickerMenu()
@@ -1655,6 +1773,10 @@ function list(reset = false) {
       option.onclick = () => {
         index = i
         choose(item)
+      }
+      if (current === 'repos' && item.copyPath) {
+        option.title = item.copyPath
+        return node('div', 'repo-row', option, repositoryControls(item.copyPath))
       }
       if (item.toggle !== undefined) {
         option.setAttribute('role', 'switch')
@@ -1864,11 +1986,9 @@ document.addEventListener('click', (ev) => {
     void sync({ type: 'mode', value: b.dataset.mode })
     input.focus({ preventScroll: true })
   } else if (b.dataset.lang) void sync({ type: 'lang', value: b.dataset.lang })
-  else if (b.dataset.id && (b.dataset.action === 'select' || b.dataset.action === 'close')) {
-    if (b.dataset.action === 'select') {
-      if (boardOpen()) toggleBoard(false)
-      shell.classList.remove('show-side')
-    }
+  else if (b.dataset.id && b.dataset.action === 'select') {
+    if (boardOpen()) toggleBoard(false)
+    shell.classList.remove('show-side')
     void sync({ type: b.dataset.action, id: b.dataset.id })
   } else if (b.dataset.action === 'skill') insert('/' + b.dataset.value + ' ')
   else if (b.dataset.action) command(b.dataset.action, b.dataset.file)
@@ -1882,6 +2002,7 @@ query.oninput = () => {
   index = 0
   list(current === 'effort' && !query.value)
 }
+el('imageViewer').addEventListener('close', () => focusPermission())
 dialog.onclose = () => {
   if (!dialog.open) {
     privateInput.value = ''
@@ -1889,13 +2010,29 @@ dialog.onclose = () => {
     manualLink.value = ''
     manual.open = false
     if (state.auth || state.authBusy || authPending) void sync({ type: 'cancelAuth' })
+    if (focusPermission()) return
     if (infoPanel.dataset.section === 'sessions') boardFilter.focus()
     else input.focus()
   }
 }
 document.addEventListener('keydown', (e) => {
+  if (el<HTMLDialogElement>('gitDialog').open) return
   if (!state || e.isComposing || pictures.keydown(e)) return
   const key = e.key
+  if (!dialog.open && state.permissions.length && key === 'Enter' && e.repeat) {
+    e.preventDefault()
+    return
+  }
+  if (
+    e.target instanceof HTMLButtonElement &&
+    e.target.closest('#log .decision') &&
+    key.length === 1 &&
+    key !== ' ' &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey
+  )
+    input.focus({ preventScroll: true })
   if (state.startup) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || state.startup.phase !== 'ask') return
     const choice = startupKey(key, state.lang)
@@ -1915,6 +2052,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.target === boardFilter && !e.ctrlKey && !e.altKey) return
   if (dialog.open) {
+    if (key === 'Enter' && e.target instanceof HTMLAnchorElement) return
     if (current === 'connect' && state.auth) {
       if (key === 'Enter' && e.target === privateInput) {
         e.preventDefault()

@@ -1,6 +1,8 @@
 import { readdir, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, join, sep } from 'node:path'
 import { safeText, type ProjectLocation, type Repository } from '../core/engine'
+import { githubRepo } from '../core/git'
 
 // Resolve linked worktrees through Git. Do not parse .git pointer files or
 // expose remote URLs (they may contain credentials) in the application.
@@ -19,7 +21,8 @@ async function query(path: string, ...args: string[]) {
   }
 }
 
-type Entry = { gitDir: string; signature: string; repo: Repository }
+type Entry = { gitDir: string; config: string; signature: string; repo: Repository }
+const home = homedir()
 
 async function stamp(file: string) {
   const info = await stat(file).catch(() => undefined)
@@ -29,18 +32,33 @@ async function stamp(file: string) {
 async function inspect(path: string, previous?: Entry): Promise<Entry | undefined> {
   const gitDir = previous?.gitDir || (await query(path, 'rev-parse', '--absolute-git-dir'))
   if (!gitDir) return
-  const signature = await stamp(join(gitDir, 'HEAD'))
+  const headStamp = await stamp(join(gitDir, 'HEAD'))
+  const config =
+    previous?.config ||
+    join(
+      (await query(path, 'rev-parse', '--path-format=absolute', '--git-common-dir')) || gitDir,
+      'config',
+    )
+  const signature = headStamp && headStamp + '/' + (await stamp(config))
   if (previous && signature && previous.signature === signature) return previous
-  const branch = await query(path, 'symbolic-ref', '--short', '-q', 'HEAD')
+  const [branch, origin] = await Promise.all([
+    query(path, 'symbolic-ref', '--short', '-q', 'HEAD'),
+    query(path, 'config', '--local', '--get', 'remote.origin.url'),
+  ])
   const head = branch || (await query(path, 'rev-parse', '--short', 'HEAD'))
   if (!head) return
   return {
     gitDir,
+    config,
     signature,
     repo: {
       name: safeText(basename(path) || path),
       path: safeText(path),
+      displayPath: path.startsWith(home + sep) ? safeText('~' + path.slice(home.length)) : undefined,
       branch: safeText(branch || 'HEAD · ' + head),
+      detached: !branch,
+      hasOrigin: !!origin,
+      github: githubRepo(origin),
     },
   }
 }

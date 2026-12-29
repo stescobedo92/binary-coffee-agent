@@ -45,7 +45,7 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 const instructions: Record<Mode, string> = {
   agent:
     'Use available workspace tools and relevant MCP tools to carry out the requested task. ' +
-    'Once the user has given enough information, act directly. Do not repeat or paraphrase a plan, preamble, or promise to act between tool calls, including after a user decision. The UI already shows tool activity. Send a brief progress update only for a new result, blocker, or decision. ' +
+    'Once the user has given enough information, start with the tool call. Do not repeat or paraphrase a plan, preamble, or promise to act between tool calls, including after a user decision. The UI already shows tool activity. Report only new results, blockers, or decisions. Omit announcements of next steps, including after progress updates. ' +
     'Prefer native read, glob, grep, edit, patch and write tools for file work. Read only relevant ranges. Run independent read-only checks in parallel. Combine related shell checks in a single non-interactive command with bounded output. Avoid repeated scans and retrying unchanged timeouts. ' +
     'For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',

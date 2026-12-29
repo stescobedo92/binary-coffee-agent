@@ -1,4 +1,5 @@
 import { marked, type MarkedToken, type Token } from 'marked'
+import { webUrl } from '../core/links.mjs'
 import { codeBlock, type CodeBlock } from './code'
 
 export type Run = {
@@ -36,10 +37,10 @@ function inline(tokens: Token[], style: Omit<Run, 'text'> = {}): Run[] {
         runs.push({ ...style, code: true, text: t.text })
         break
       case 'link':
+        runs.push(...inline(t.tokens, { ...style, link: webUrl(t.href) }))
+        break
       case 'image':
-        runs.push(
-          ...inline(t.tokens, { ...style, link: /^https?:\/\//i.test(t.href) ? t.href : undefined }),
-        )
+        runs.push({ ...style, text: t.text })
         break
       case 'br':
         runs.push({ text: '\n' })
@@ -96,6 +97,24 @@ function blocks(tokens: Token[]): Block[] {
     }
   }
   return out
+}
+
+// Preserve the user's spelling, @mentions and Markdown except for actual links.
+export function promptRuns(text: string): Run[] {
+  if (/https?:\/\//i.test(text)) {
+    try {
+      return marked.Lexer.lexInline(text, { gfm: true }).map((token) => {
+        if (token.type === 'link') {
+          const link = webUrl(token.href)
+          if (link) return { text: token.text, link }
+        }
+        return { text: token.raw }
+      })
+    } catch {
+      // Leave malformed Markdown readable.
+    }
+  }
+  return [{ text }]
 }
 
 export function markdown(text: string): Block[] {

@@ -37,7 +37,7 @@ export interface Tabs {
   open: string[]
   sessions: SessionInfo[]
 }
-export type ViewState = State & Tabs & { startup?: Startup }
+export type ViewState = State & Tabs & { startup?: Startup; canManageGit?: boolean }
 interface Entry {
   id: string
   session: Session

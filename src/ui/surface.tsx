@@ -118,7 +118,7 @@ export function Surface(props: {
   let exiting = false
   useKeyboard((e) => {
     e.preventDefault()
-    if (exiting) return
+    if (exiting || (e.repeated && (e.name === 'return' || e.name === 'enter'))) return
     if ((e.ctrl && e.name === 'c') || e.name === 'f2') {
       exiting = true
       const finish = e.name === 'f2' ? props.fallback : props.exit
@@ -152,7 +152,7 @@ export function Surface(props: {
         y,
         delta: (e.scroll.direction === 'up' ? -1 : 1) * Math.max(1, e.scroll.delta) * 60,
       })
-    } else if (e.type === 'down' && e.button === 0) send({ type: 'click', x, y })
+    } else if (e.type === 'down' && e.button === 0) send({ type: 'click', x, y, ctrl: e.modifiers.ctrl })
   }
   return (
     <image

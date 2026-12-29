@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
+import { bindAuth, restrict } from '../bin/browser.mjs'
 
 const tmp = resolve('node_modules', '.temp')
 mkdirSync(tmp, { recursive: true })
@@ -43,6 +44,11 @@ async function run(dir, action, demo = true, trust = false, args = []) {
     execFileSync('git', ['init', '-q', '-b', 'main', cwd], { env, windowsHide: true, stdio: 'ignore' })
   if (dir === 'b')
     execFileSync('git', ['init', '-q', '-b', 'staging', join(cwd, 'api')], { env, windowsHide: true })
+  if (dir === 'b')
+    execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:example/app.git'], {
+      env,
+      windowsHide: true,
+    })
   if (dir === 'project-mcp') {
     const server = {
       command: [exe, '--no-env-file', resolve('test/fixtures/mcp-server.mjs')],
@@ -136,12 +142,37 @@ async function testAgent() {
     agent.stdout.resume()
     await page.setViewportSize({ width: 1480, height: 860 })
     page.setDefaultTimeout(12000)
+    const opened = []
+    await restrict(page.context(), url)
+    await bindAuth(
+      page,
+      url,
+      () => {},
+      (href) => {
+        opened.push(href)
+        return true
+      },
+    )
     await page.goto(url)
     await page.locator('[data-mode=ask]').click()
     await page.waitForSelector('[data-mode=ask][aria-pressed=true]')
-    await page.locator('#prompt').fill('Hola')
+    await page
+      .locator('#prompt')
+      .fill(
+        'Hola [the guide](https://example.org/guide) and http://example.org/next. [unsafe](javascript:alert(1))',
+      )
     await page.keyboard.press('Enter')
     await page.locator('.answer', { hasText: 'Hola café' }).waitFor()
+    const links = page.locator('#log .prompt a')
+    assert.equal(await links.count(), 2)
+    assert.equal(await links.first().getAttribute('rel'), 'noopener noreferrer')
+    await links.first().evaluate((a) => a.click())
+    assert.deepEqual(opened, [])
+    await links.first().click()
+    await links.last().click({ modifiers: ['Control'] })
+    assert.deepEqual(opened, ['https://example.org/guide', 'http://example.org/next'])
+    assert.equal(page.context().pages().length, 1)
+    console.log('PASS web links and Ctrl+click through the terminal browser bridge')
     await page.locator('[data-mode=agent]').click()
     await page.waitForSelector('[data-mode=agent][aria-pressed=true]')
     await page
@@ -149,6 +180,9 @@ async function testAgent() {
       .fill('Espresso de prueba. Usa la herramienta del servidor cafe y confirma el origen.')
     await page.keyboard.press('Enter')
     await page.locator('[data-action=allow]').waitFor()
+    const approval = page.locator('#log [data-action=allow]')
+    assert.equal(await approval.evaluate((b) => b === document.activeElement), true)
+    assert.equal(await approval.evaluate((b) => getComputedStyle(b).backgroundColor), 'rgb(1, 205, 106)')
 
     assert.match(await page.locator('.step-name').innerText(), /MCP · cafe \/ brew_espresso/)
     assert.match(await page.locator('.event summary').innerText(), /Actividad · 1.*bean/s)
@@ -164,7 +198,8 @@ async function testAgent() {
     const first = await page.locator('.response').first().elementHandle()
     assert.equal(await editor.isEnabled(), true)
     assert.equal(await submit.getAttribute('data-action'), 'stop')
-    await editor.fill('Revisa los pasos')
+    await page.keyboard.type('Revisa los pasos')
+    assert.equal(await editor.inputValue(), 'Revisa los pasos')
     await page.locator('#sendButton[data-action=submit]').click()
     await page.locator('#queue .queued').waitFor()
     assert.match(await page.locator('#queue').innerText(), /Se enviará al terminar el turno/)
@@ -214,12 +249,15 @@ async function testAgent() {
     assert.equal(await page.locator('.response').last().locator('.step.done').count(), 1)
     await page.locator('#prompt').fill('Edición de interfaz')
     await page.keyboard.press('Enter')
-    await page.locator('[data-action=allow]').click()
+    await page.waitForSelector('[data-action=allow]:focus')
+    await page.keyboard.press('Enter')
     await page.locator('.response').last().locator('.patch[data-file]').waitFor()
     const headline = page.locator('.response').nth(3).locator('.event summary')
     assert.match(await headline.innerText(), /Actualizar el saludo · 2 acciones.*bean/s)
     assert.equal(await page.locator('[data-action=showDiff]').count(), 0)
-    await page.locator('[data-action=allow]').click()
+    await page.waitForSelector('[data-action=allow]:focus')
+    assert.equal(await approval.evaluate((b) => getComputedStyle(b).backgroundColor), 'rgb(1, 205, 106)')
+    await page.keyboard.press('Enter')
     await page.locator('[data-action=showDiff][data-file$="hello.txt"]').waitFor()
     assert(await page.locator('#activity').isVisible())
     await page.locator('.response').nth(3).locator('.event:not([open]) summary').click()
@@ -413,7 +451,9 @@ try {
     await p.keyboard.press('Enter')
     await p.waitForSelector('#picker', { state: 'hidden' })
     assert.equal(await p.locator('.session').count(), 3)
-    await p.locator('.close[data-id="2"]').click()
+    await p.locator('#tab-2').click()
+    await active(2)
+    await p.keyboard.press('Control+w')
     await p.waitForSelector('#tab-2', { state: 'detached' })
     assert.equal(await p.locator('#sessionCount').innerText(), '2 open · 1 closed')
     assert.equal(await p.locator('.session[data-id="2"] .tab-closed').innerText(), 'Tab closed')
@@ -421,12 +461,15 @@ try {
     await p.locator('.session[data-id="2"]').click()
     await active(2)
     assert.equal(await p.locator('#sessionCount').innerText(), '3 open')
+    await p.locator('#tab-3').click()
+    await active(3)
     await p.locator('.close[data-id="2"]').click()
-    await p.waitForSelector('#tab-2', { state: 'detached' })
-    await remove(2).click()
+    await p.locator('.confirm-delete').waitFor()
     await snap('EliminarSesion')
     await p.locator('.confirm-delete').click()
     await remove(2).waitFor({ state: 'detached' })
+    await p.waitForSelector('#tab-2', { state: 'detached' })
+    assert.equal(await p.locator('#sessionCount').innerText(), '2 open')
     await active(3)
     await remove(3).click()
     await p.keyboard.press('ArrowDown')
@@ -443,7 +486,7 @@ try {
     assert.equal(await p.locator('.session').count(), 1)
     assert.match(await p.locator('#effort').innerText(), /high/)
     assert.equal(await p.locator('#perms').innerText(), 'Ask first')
-    await p.locator('.delete-session').click()
+    await p.locator('.close[data-id="1"]').click()
     await p.locator('.confirm-delete').click()
     await active(2)
     assert.equal(await p.locator('.response').count(), 0)
@@ -515,7 +558,9 @@ try {
     await p.locator('[data-action=models]').last().click()
     await p.locator('.choice', { hasText: 'gemini-2.5-pro' }).click()
     await p.waitForSelector('#modelName .gemini')
-    await p.locator('.close[data-id="1"]').click()
+    await p.locator('#tab-1').click()
+    await active(1)
+    await p.keyboard.press('Control+w')
     await p.waitForSelector('#tab-1', { state: 'detached' })
     for (const id of [1, 1, 2]) {
       await p.locator('.session[data-id="' + id + '"]').click()
@@ -531,6 +576,24 @@ try {
     await p.locator('#project').click()
     await p.locator('.choice', { hasText: 'main' }).waitFor()
     await p.locator('.choice', { hasText: 'api  ·  staging' }).waitFor()
+    const tools = p.locator('.repo-tools').first()
+    assert.equal(await tools.locator('a,button').count(), 6)
+    assert.equal(await tools.locator('a').first().getAttribute('href'), 'https://github.com/example/app')
+    assert.equal(
+      await tools.locator('a').last().getAttribute('href'),
+      'https://github.com/example/app/pulls',
+    )
+    assert.equal(await p.locator('.repo-tools').last().locator('button:disabled').count(), 5)
+    await tools.locator('.git-push').click()
+    await p.locator('#gitDialog[open]').waitFor()
+    assert.match(await p.locator('#gitTarget').innerText(), /Live Git operation/)
+    assert.match(await p.locator('#gitStatus').innerText(), /main → origin\/main/)
+    assert.equal(await p.locator('#gitCancel').evaluate((b) => b === document.activeElement), true)
+    await p.keyboard.press('Escape')
+    await tools.locator('.branch').click()
+    await p.locator('#gitStatus', { hasText: 'No other local branches' }).waitFor()
+    await p.locator('#gitCancel').click()
+    await snap('Repositories')
     await p.keyboard.press('Escape')
     execFileSync('git', ['-C', cwd, 'symbolic-ref', 'HEAD', 'refs/heads/feature/test-branch'], {
       env,

@@ -1,6 +1,33 @@
 import { expect, test } from 'bun:test'
-import { markdown } from '../src/ui/markdown'
+import { markdown, promptRuns } from '../src/ui/markdown'
+import { webUrl } from '../src/core/links.mjs'
 import { highlight } from '../src/ui/code'
+
+test('only intentional web links are interactive in chat', () => {
+  const input = 'See [docs](https://example.org/a?b=1&c=2) and https://example.org/next.'
+  const block = markdown(input)[0]
+  if (block?.kind !== 'prose') throw Error('Expected a paragraph')
+  for (const runs of [promptRuns(input), block.runs]) {
+    expect(runs.filter((run) => run.link).map((run) => run.link)).toEqual([
+      'https://example.org/a?b=1&c=2',
+      'https://example.org/next',
+    ])
+  }
+  for (const url of [
+    'javascript:alert(1)',
+    'file:///tmp/f',
+    'https://name:pass@host',
+    '//host',
+    'http://',
+    'https://host/\nabc',
+    'data:text/html,hi',
+  ]) {
+    expect(webUrl(url)).toBeUndefined()
+  }
+  expect(promptRuns('`https://example.org`').some((run) => run.link)).toBe(false)
+  const unsafe = markdown('[bad](javascript:alert(1)) ![remote](https://example.org/img.png)')[0]
+  expect(unsafe?.kind === 'prose' && unsafe.runs.every((run) => !run.link)).toBe(true)
+})
 
 function block(text: string) {
   const part = markdown(text).find((part) => part.kind === 'code')

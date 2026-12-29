@@ -47,6 +47,15 @@
         <symbol id="skill-tool" viewBox="0 0 24 24">
           <path d="M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3z" />
         </symbol>
+        <symbol id="git-fetch" viewBox="0 0 24 24">
+          <path d="M3 10a9 9 0 0 1 15-4l3 3m0-6v6h-6m6 5a9 9 0 0 1-15 4l-3-3m0 6v-6h6" />
+        </symbol>
+        <symbol id="git-push" viewBox="0 0 24 24">
+          <path d="M12 16V3M6 9l6-6 6 6M4 16v4h16v-4" />
+        </symbol>
+        <symbol id="git-pull" viewBox="0 0 24 24">
+          <path d="M12 3v13M6 10l6 6 6-6M4 16v4h16v-4" />
+        </symbol>
         <symbol id="pull" viewBox="0 0 24 24">
           <circle cx="6" cy="5" r="2.6" />
           <circle cx="6" cy="19" r="2.6" />
@@ -376,6 +385,19 @@
         <button id="closeImage" aria-label="Cerrar" data-en-label="Close">Esc ×</button>
       </div>
       <div class="image-canvas"><img id="zoomImage" alt="" /></div>
+    </dialog>
+    <dialog id="gitDialog" aria-labelledby="gitTitle">
+      <div class="d-head flex">
+        <svg aria-hidden="true"><use href="#repository" /></svg>
+        <h2 id="gitTitle"></h2>
+      </div>
+      <p id="gitTarget"></p>
+      <p id="gitStatus" role="status"></p>
+      <div id="branches"></div>
+      <div class="decision">
+        <button id="gitCancel" class="muted" autofocus></button>
+        <button id="gitConfirm" class="primary"></button>
+      </div>
     </dialog>
     <dialog id="picker" aria-labelledby="pickerTitle">
       <div class="d-head flex">

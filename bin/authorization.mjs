@@ -1,6 +1,21 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 
+export function openBrowser(url) {
+  if (process.platform === 'win32') return openWindowsBrowser(url)
+  return new Promise((resolve) => {
+    const proc = spawn(process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open', [url], {
+      stdio: 'ignore',
+      detached: true,
+    })
+    proc.once('error', () => resolve(false))
+    proc.once('spawn', () => {
+      proc.unref()
+      resolve(true)
+    })
+  })
+}
+
 // Run in the Node launcher. Windows can accept a URL from the Bun subprocess
 // without delivering the navigation to an existing desktop browser.
 function openWindowsBrowser(url) {

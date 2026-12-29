@@ -451,6 +451,11 @@ main {
 .md-link {
   text-decoration: underline;
   text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.md-link:is(:hover, :focus-visible) {
+  color: var(--accent);
 }
 .reply :is(ol, ul) {
   padding-left: 3ch;
@@ -805,6 +810,69 @@ main {
   padding: 6px 10px;
   border-radius: 3px;
 }
+.decision .primary:focus {
+  outline: 1px solid var(--primary);
+  outline-offset: 3px;
+}
+.consequence {
+  margin: 14px 0 2px;
+  color: var(--hi);
+  font-size: 14px;
+}
+.decision .muted,
+.decision .muted:hover {
+  color: var(--dim);
+  background: transparent;
+}
+body.awaiting .top,
+body.awaiting #tabbar,
+body.awaiting aside,
+body.awaiting footer,
+body.awaiting .lower,
+body.awaiting #queue,
+body.awaiting .composer,
+body.awaiting #log .turn:not(.pending),
+body.awaiting #log .prompt:not(.pending) {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+body.awaiting .composer {
+  opacity: 0.72;
+}
+body.awaiting .composer textarea {
+  caret-color: var(--quiet);
+}
+body.awaiting .cup:before,
+body.awaiting .cup:after {
+  animation: none;
+  opacity: 0;
+}
+body.awaiting[data-heat='edit'] .turn.pending .patch {
+  box-shadow: inset 3px 0 var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--rule));
+}
+body.awaiting[data-heat='run'] .turn.pending {
+  box-shadow: inset 3px 0 var(--minus);
+}
+body.awaiting[data-heat='run'] .consequence,
+body.awaiting[data-heat='run'] #activity,
+body.awaiting[data-heat='run'] #phase {
+  color: var(--minus);
+}
+@media (forced-colors: active) {
+  body.awaiting .top,
+  body.awaiting #tabbar,
+  body.awaiting aside,
+  body.awaiting footer,
+  body.awaiting .lower,
+  body.awaiting #queue,
+  body.awaiting .composer,
+  body.awaiting #log .turn:not(.pending),
+  body.awaiting #log .prompt:not(.pending) {
+    filter: none;
+    opacity: 1;
+  }
+}
 .primary,
 .primary:hover {
   color: var(--bright);
@@ -949,6 +1017,24 @@ main {
   }
   body:not(.no-motion) #phase {
     animation: simmer 2.2s ease-in-out infinite;
+  }
+  body.awaiting #activity .brand-mark,
+  body.awaiting #phase {
+    animation: none;
+  }
+  body.awaiting[data-heat='edit']:not(.no-motion) #activity .brand-mark {
+    animation: pour-once 0.9s ease-out 1 both;
+  }
+}
+@keyframes pour-once {
+  0% {
+    transform: translateY(2px) rotate(-6deg);
+  }
+  45% {
+    transform: translateY(-3px) rotate(7deg);
+  }
+  100% {
+    transform: none;
   }
 }
 @keyframes brew {
@@ -1429,17 +1515,90 @@ dialog::backdrop {
     transition: transform 120ms ease;
   }
 }
+.repo-row,
 .connection-row {
   display: flex;
   align-items: center;
   padding-right: 12px;
 }
+.repo-row .choice,
 .connection-row .choice {
   flex: 1;
   min-width: 0;
 }
+.repo-row:has(.choice.active),
 .connection-row:has(.choice.active) {
   background: var(--panel);
+}
+.repo-tools {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  color: var(--dim);
+}
+.repo-tools :is(button, a) {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: inherit;
+}
+.repo-tools :is(button:enabled, a):is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--hover);
+}
+.repo-tools button:disabled {
+  opacity: 0.46;
+}
+.repo-tools img {
+  width: 17px;
+  height: 17px;
+}
+#gitDialog {
+  width: min(500px, 92vw);
+  overflow-wrap: anywhere;
+}
+#gitDialog p {
+  margin: 0 18px 12px;
+  font-size: 14px;
+}
+#gitTarget {
+  color: var(--dim);
+}
+#branches {
+  overflow-y: auto;
+  max-height: 36dvh;
+}
+#branches button {
+  width: 100%;
+  padding: 8px 18px;
+  white-space: normal;
+}
+#branches button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--panel);
+  box-shadow: inset 3px 0 var(--accent);
+}
+#gitDialog .decision {
+  justify-content: flex-end;
+  padding: 12px 18px;
+  border-top: 1px solid var(--rule);
+}
+#gitConfirm:disabled {
+  background: var(--panel);
+}
+@media (max-width: 540px) {
+  .repo-row {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 0 0 6px;
+  }
+  .repo-tools {
+    padding-left: 10px;
+    flex-wrap: wrap;
+  }
 }
 .auth-switch {
   font-size: 12px;

@@ -1,4 +1,6 @@
 import { chromium } from 'playwright-core'
+import { webUrl } from '../src/core/links.mjs'
+import { openBrowser } from './authorization.mjs'
 
 // No model credentials, command-line access tokens or personal browser profiles.
 function browserEnv() {
@@ -47,12 +49,24 @@ export async function restrict(context, url) {
   )
 }
 
-export async function bindAuth(page, reopen) {
+export async function bindAuth(page, url, reopen, launch = openBrowser) {
+  const origin = new URL(url).origin
+  await page.exposeBinding('openCoffeeLink', ({ frame }, raw) => {
+    const href = webUrl(raw)
+    if (!href || frame !== page.mainFrame() || new URL(frame.url()).origin !== origin) return false
+    return launch(href)
+  })
   await page.exposeFunction('openAuth', reopen)
   await page.addInitScript(() => {
     document.addEventListener(
       'click',
       (event) => {
+        const link = event.target.closest?.('a[data-external]')
+        if (link) {
+          event.preventDefault()
+          if (event.isTrusted) void window.openCoffeeLink(link.href)
+          return
+        }
         if (event.target.closest?.('.auth a')) {
           event.preventDefault()
           void window.openAuth()

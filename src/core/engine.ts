@@ -25,7 +25,15 @@ export function defaultEffort(model?: Model) {
 export type Agent = { id: string; name: string; description: string }
 export type Skill = { id: string; name: string; description: string }
 export type Service = { name: string; status: string }
-export type Repository = { name: string; branch: string; path: string }
+export type Repository = {
+  name: string
+  branch: string
+  path: string
+  displayPath?: string
+  detached?: boolean
+  hasOrigin?: boolean
+  github?: string
+}
 export type ProjectLocation = {
   workspace: string
   branch: string

@@ -58,6 +58,13 @@ test('render, model picker, keyboard, language and permission', async () => {
     expect(await frame()).toContain('Draft in progress')
     expect(await frame()).toContain('▸ Activity')
     expect(app.state.history[0]?.prompt).toBe('Hello')
+    keyboard.pressEnter()
+    await Bun.sleep(20)
+    expect(await frame()).toContain('› Allow once')
+    keyboard.pressEnter()
+    await Bun.sleep(20)
+    expect(app.state.permissions).toHaveLength(0)
+    expect(app.state.history.at(-1)?.tasks.at(-1)?.status).toBe('done')
     for (const [width, height] of [
       [80, 24],
       [64, 22],

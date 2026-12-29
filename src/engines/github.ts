@@ -1,11 +1,8 @@
 import { git } from '../storage/project'
 import type { Checks, ReviewSource } from '../core/review'
 
-export function githubRepo(remote: string) {
-  return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(
-    remote.trim(),
-  )?.[1]
-}
+import { githubRepo } from '../core/git'
+export { githubRepo }
 
 type Rollup = { status?: string; conclusion?: string; state?: string }
 export function checkState(state: string, checks: Rollup[]): Checks {

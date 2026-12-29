@@ -1,12 +1,13 @@
 import type { Client } from '../core/application'
 import { lines, splitRows, type SplitLine } from './diff'
+import { permissionAllow, permissionConsequence, permissionHeat, permissionTargets } from './permission'
 import { clipboardFor, pastedImage } from './clipboard'
 import { imageLabel } from '../core/images'
 import { queueLimit, type Turn } from '../core/session'
 import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
 import { grouped, groupLabel, ago, checkLabel, type Group as SessionGroup } from '../core/review'
-import { markdown, type Block, type Run } from './markdown'
+import { markdown, promptRuns, type Block, type Run } from './markdown'
 import { TextAttributes } from '@opentui/core'
 import { highlight, type CodeBlock } from './code'
 import {
@@ -64,6 +65,8 @@ export const dark = {
   fg: '#e0e5e2',
   dim: '#acb7b1',
   green: '#01cd6a',
+  primary: '#01cd6a',
+  primaryText: '#06190d',
   plus: '#79e3a4',
   minus: '#f8a1a1',
   add: '#122f20',
@@ -78,6 +81,8 @@ const day = {
   fg: '#121514',
   dim: '#53665b',
   green: '#0a9240',
+  primary: '#19c65e',
+  primaryText: '#041d10',
   plus: '#086530',
   minus: '#a32e35',
   add: '#dcf7e8',
@@ -135,8 +140,14 @@ export function Terminal(props: {
   const showStop = () => s().busy && !hasText() && !s().images.length
   const collapsed = new Set<string>()
   const [imageStatus, setImageStatus] = createSignal('')
+  let requestID = s().permissions[0]?.id
+  const [approvalFocus, focusApproval] = createSignal(!!requestID)
   const off = props.app.subscribe(() => {
     const next = props.app.state
+    if (next.active !== s().active || next.permissions[0]?.id !== requestID) {
+      requestID = next.permissions[0]?.id
+      focusApproval(!!requestID)
+    }
     const upgraded = next.engine !== s().engine
     if (next.active !== s().active || upgraded) {
       setImageStatus('')
@@ -266,6 +277,12 @@ export function Terminal(props: {
     )
   }
 
+  function confirmDelete(id: string) {
+    setDeleteTarget(id)
+    search('')
+    select(0)
+    show('delete')
+  }
   function open(key: string) {
     switch (key) {
       case 'new':
@@ -402,6 +419,7 @@ export function Terminal(props: {
     void send({ type: 'auth', id, secret: value })
   }
   usePaste((e) => {
+    if (!view()) focusApproval(false)
     if (e.metadata?.mimeType?.startsWith('image/')) {
       e.preventDefault()
       const uri = pastedImage(e.metadata.mimeType, e.bytes)
@@ -416,6 +434,14 @@ export function Terminal(props: {
   useKeyboard((e) => {
     const key = e.name
     const request = permission()
+    if (
+      approvalFocus() &&
+      !view() &&
+      !e.ctrl &&
+      !e.meta &&
+      (key === 'backspace' || (e.sequence && !/[\x00-\x1f\x7f]/.test(e.sequence)))
+    )
+      focusApproval(false)
     if (auth()) {
       e.preventDefault()
       if (key === 'escape' || (e.ctrl && key === 'c')) {
@@ -465,9 +491,14 @@ export function Terminal(props: {
     } else if (!view() && key === 'escape' && expandedPanel()) {
       e.preventDefault()
       expand(undefined)
-    } else if (request && !view() && (key === 'escape' || (e.ctrl && key === 'return'))) {
+    } else if (
+      request &&
+      !view() &&
+      (key === 'escape' ||
+        ((key === 'return' || key === 'enter') && (e.ctrl || (approvalFocus() && !e.shift && !e.meta))))
+    ) {
       e.preventDefault()
-      void send({ type: 'reply', id: request.id, allow: key === 'return' })
+      if (!e.repeated) void send({ type: 'reply', id: request.id, allow: key !== 'escape' })
     } else if (question() && !view() && (key === 'escape' || (key === 'return' && e.ctrl))) {
       e.preventDefault()
       settleQuestion?.(key === 'escape')
@@ -507,25 +538,25 @@ export function Terminal(props: {
     }
   })
 
+  const inline = (runs: Run[], bold = false) => (
+    <For each={runs}>
+      {(run) => (
+        <span
+          style={{
+            fg: run.code || run.link ? theme().link : theme().fg,
+            attributes:
+              (bold || run.bold ? TextAttributes.BOLD : 0) |
+              (run.italic ? TextAttributes.ITALIC : 0) |
+              (run.strike ? TextAttributes.STRIKETHROUGH : 0) |
+              (run.link ? TextAttributes.UNDERLINE : 0),
+          }}
+        >
+          {run.link ? <a href={run.link}>{run.text}</a> : run.text}
+        </span>
+      )}
+    </For>
+  )
   function Markdown(props: { blocks: Block[] }) {
-    const inline = (runs: Run[], bold = false) => (
-      <For each={runs}>
-        {(run) => (
-          <span
-            style={{
-              fg: run.code || run.link ? theme().link : theme().fg,
-              attributes:
-                (bold || run.bold ? TextAttributes.BOLD : 0) |
-                (run.italic ? TextAttributes.ITALIC : 0) |
-                (run.strike ? TextAttributes.STRIKETHROUGH : 0) |
-                (run.link ? TextAttributes.UNDERLINE : 0),
-            }}
-          >
-            {run.text}
-          </span>
-        )}
-      </For>
-    )
     return (
       <For each={props.blocks}>
         {(part) => {
@@ -844,10 +875,15 @@ export function Terminal(props: {
       const { tool, label } = status()
       return tool ? toolIcon(tool)!.text : label + '…'
     }
+    const held = createMemo(() => {
+      const ask = permission()
+      if (!ask) return
+      return permissionHeat(ask.action, permissionTargets(ask).length)
+    })
     return (
       <box flexDirection="row" alignItems="center" gap={1} flexShrink={0} marginTop={1}>
-        <Icon id="brand" animated />
-        <text fg={theme().green}>{phase()}</text>
+        <Icon id="brand" animated={!held()} />
+        <text fg={held() === 'run' ? theme().minus : theme().green}>{phase()}</text>
         <text fg={theme().dim} wrapMode="none">
           {'(' + status().info + ')'}
         </text>
@@ -1129,14 +1165,9 @@ export function Terminal(props: {
                         {label(item, 14) + status(item)}
                       </text>
                     </box>
-                    <Show when={s().open.length > 1}>
-                      <text
-                        fg={theme().dim}
-                        onMouseDown={() => void send({ type: 'close', id: item.id })}
-                      >
-                        ×
-                      </text>
-                    </Show>
+                    <text fg={theme().dim} onMouseDown={() => confirmDelete(item.id)}>
+                      ×
+                    </text>
                   </box>
                 )}
               </For>
@@ -1205,7 +1236,7 @@ export function Terminal(props: {
                     >
                       <text fg={theme().fg}>
                         <span style={{ fg: theme().green }}>❯ </span>
-                        <b>{item.prompt}</b>
+                        {inline(promptRuns(item.prompt), true)}
                       </text>
                     </box>
                     <Answer item={item} />
@@ -1235,30 +1266,47 @@ export function Terminal(props: {
               <Show when={s().error}>
                 <text fg={theme().minus}>{s().error}</text>
               </Show>
-              <Show when={permission()}>
-                {(req) => (
-                  <box paddingX={spacious() ? 4 : 1} gap={spacious() ? 1 : 0}>
-                    <text fg={theme().fg}>
-                      <b>{req().action}</b>
-                      {'  ' + req().details}
-                    </text>
-                    <box flexDirection="row" gap={2}>
-                      <text
-                        fg="#06190d"
-                        bg={theme().green}
-                        onMouseDown={() => void send({ type: 'reply', id: req().id, allow: true })}
-                      >
-                        {t(' Permitir una vez · Ctrl ↵ ', ' Allow once · Ctrl ↵ ')}
+              <Show when={permission()} keyed>
+                {(req) => {
+                  const files = permissionTargets(req)
+                  const heat = permissionHeat(req.action, files.length)
+                  const additions = files.reduce((n, file) => n + file.additions, 0)
+                  const run = heat === 'run'
+                  return (
+                    <box
+                      border={['top']}
+                      borderColor={run ? theme().minus : heat === 'edit' ? theme().green : theme().rule}
+                      paddingX={spacious() ? 4 : 1}
+                      paddingTop={1}
+                      gap={spacious() ? 1 : 0}
+                    >
+                      <text fg={run ? theme().minus : theme().fg}>
+                        {permissionConsequence(heat, files.length, t)}
                       </text>
-                      <text
-                        fg={theme().minus}
-                        onMouseDown={() => void send({ type: 'reply', id: req().id, allow: false })}
-                      >
-                        {t('Rechazar · Esc', 'Reject · Esc')}
-                      </text>
+                      <Show when={heat !== 'edit' || !files.length}>
+                        <text fg={theme().dim}>{req.details}</text>
+                      </Show>
+                      <box flexDirection="row" gap={2}>
+                        <text
+                          fg={theme().primaryText}
+                          bg={theme().primary}
+                          onMouseDown={() => void send({ type: 'reply', id: req.id, allow: true })}
+                        >
+                          {(approvalFocus() ? ' › ' : ' ') +
+                            permissionAllow(heat, t) +
+                            (heat === 'edit' && additions ? ' +' + additions : '') +
+                            (approvalFocus() ? ' · ↵ ' : ' · Ctrl ↵ ')}
+                        </text>
+                        <text
+                          fg={theme().dim}
+                          onMouseDown={() => void send({ type: 'reply', id: req.id, allow: false })}
+                        >
+                          {t('Rechazar · Esc', 'Reject · Esc')}
+                        </text>
+                      </box>
                     </box>
-                  </box>
-                )}
+                  )
+                }}
               </Show>
             </scrollbox>
             <Show when={question()?.id} keyed>
@@ -1320,7 +1368,7 @@ export function Terminal(props: {
               paddingY={dimensions().height < 28 ? 0 : 1}
               backgroundColor={theme().panel}
               border={['left']}
-              borderColor={theme().green}
+              borderColor={permission() ? theme().rule : theme().green}
             >
               <Show when={imageStatus()}>
                 <text fg={theme().dim} height={1} onMouseDown={() => setImageStatus('')}>
@@ -1364,20 +1412,23 @@ export function Terminal(props: {
                   flexGrow={1}
                   height={2}
                   focused={!view() && !s().loading}
+                  onMouseDown={() => focusApproval(false)}
                   textColor={theme().fg}
                   focusedTextColor={theme().fg}
-                  cursorColor={theme().green}
+                  cursorColor={permission() ? theme().dim : theme().green}
                   placeholderColor={theme().dim}
                   placeholder={
-                    s().busy
-                      ? t(
-                          'Escribe otro mensaje · Enter para ponerlo en cola · Esc para cancelar',
-                          'Type a follow-up · Enter to queue · Esc to cancel',
-                        )
-                      : t(
-                          'Escribe una instrucción o usa / para explorar',
-                          'Type a message or use / to explore',
-                        )
+                    permission()
+                      ? t('Hay una decisión pendiente', 'A decision is waiting')
+                      : s().busy
+                        ? t(
+                            'Escribe otro mensaje · Enter para ponerlo en cola · Esc para cancelar',
+                            'Type a follow-up · Enter to queue · Esc to cancel',
+                          )
+                        : t(
+                            'Escribe una instrucción o usa / para explorar',
+                            'Type a message or use / to explore',
+                          )
                   }
                   keyBindings={[
                     { name: 'return', action: 'submit' },
@@ -1674,10 +1725,7 @@ export function Terminal(props: {
                                     fg={theme().dim}
                                     onMouseDown={(e) => {
                                       e.stopPropagation()
-                                      setDeleteTarget(item.id)
-                                      search('')
-                                      select(0)
-                                      show('delete')
+                                      confirmDelete(item.id)
                                     }}
                                   >
                                     {' × '}

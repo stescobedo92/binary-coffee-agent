@@ -38,6 +38,45 @@ test('an activity changes headings at todo boundaries even without intervening p
   expect(activityHeading(tasks.slice(3), 'es').count).toBe('1 acción')
 })
 
+test('repeated announcements leave observed facts, new targets and the final answer intact', () => {
+  const notices = [
+    "I'll add Cappuccino at 55 MXN, starting with `carta.md` and then `precios.md`, and check that both files match.",
+    "`carta.md` lists drinks and `precios.md` lists prices. I'll add Cappuccino to the menu first.",
+    'Carta is updated. Next I’ll add the same drink to `precios.md`.',
+    'I’ll add Cappuccino to `specials.md`.',
+    'Voy a revisar `carta.md`.',
+    'Archivo creado. Ahora voy a revisar `carta.md`.',
+    "I'll update the customer account.",
+    "I'll update the customer address.",
+  ] as const
+  let text = ''
+  const tasks: Task[] = notices.map((notice, i) => ({
+    id: String(i),
+    name: 'read',
+    status: 'done',
+    offset: (text += notice).length,
+  }))
+  const final = notices[0]!
+  const parts = turnParts({
+    tasks,
+    text: text + final,
+    prompt: 'Update',
+    agent: 'Developer',
+    model: { id: 'test', label: 'Test', icon: 'test', provider: 'test', context: 0 },
+  })
+  expect(parts.filter((item) => typeof item === 'string')).toEqual([
+    notices[0],
+    '`carta.md` lists drinks and `precios.md` lists prices.',
+    'Carta is updated.',
+    notices[3],
+    notices[4],
+    'Archivo creado.',
+    notices[6],
+    notices[7],
+    final,
+  ])
+})
+
 test('repeated notices between tools fold without losing a new result or the final answer', () => {
   const intro = "I'll update the files."
   const result = 'Updated the first file.'

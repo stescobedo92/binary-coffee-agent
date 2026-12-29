@@ -2,6 +2,8 @@ import { join } from 'node:path'
 import { brand, iconSource } from '../ui/icons'
 import type { Client } from '../core/application'
 import type { TabAction, ViewState } from '../core/workspace'
+import { gitRequest } from '../core/git'
+import { gitActions } from '../storage/git-actions'
 import { imageInput, imageLimit, maxImageInput } from '../core/images'
 
 export function validAction(value: unknown): value is TabAction {
@@ -94,6 +96,7 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   })
   if (!bundle.success) throw new Error(bundle.logs.map((log) => log.message).join('\n'))
   const token = crypto.randomUUID()
+  const git = gitActions(() => app.state)
   let revision = 0
   const off = app.subscribe(() => revision++)
   // Completed turns, catalogs and file lists can dwarf a streamed token.
@@ -177,15 +180,19 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         return json(req.headers.get('x-bncf-base'))
       }
       if (
-        path === '/action' &&
+        (path === '/action' || path === '/git') &&
         req.method === 'POST' &&
         origin === server.url.origin &&
         req.headers.get('content-type') === 'application/json'
       ) {
         const action = await req.json().catch(() => null)
-        if (!validAction(action)) return new Response(null, { status: 400, headers })
         const source = req.headers.get('x-bncf-session')
         if (!source || source !== app.state.active) return new Response(null, { status: 409, headers })
+        if (path === '/git') {
+          if (!gitRequest(action)) return new Response(null, { status: 400, headers })
+          return Response.json(await git(action), { headers })
+        }
+        if (!validAction(action)) return new Response(null, { status: 400, headers })
         await app.dispatch(action, source)
         if (action.type === 'draft') return new Response(null, { status: 204, headers })
         return json()
