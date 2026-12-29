@@ -1,5 +1,6 @@
 import {
   allowed,
+  executionMode,
   keyOf,
   message,
   safeText,
@@ -12,6 +13,7 @@ import {
   type EngineEvent,
   type Language,
   type Mode,
+  type RunMode,
   type Model,
   type Permission,
   type ProjectLocation,
@@ -24,6 +26,7 @@ import type { SavedSession } from './snapshot'
 
 export interface Turn {
   prompt: string
+  effort?: string
   mode?: Mode
   agent: string
   model: Model
@@ -51,8 +54,10 @@ export interface State extends Catalog, ProjectLocation {
   updatedAt?: number
   thinking?: boolean
   model?: Model
+  effort?: string
   agent?: Agent
-  mode: Mode
+  mode: RunMode
+  canBypass: boolean
   tokens: number
   history: Turn[]
   permissions: Permission[]
@@ -79,7 +84,7 @@ export type Action =
   | { type: 'send'; text: string; skill?: string }
   | { type: 'reply'; id: string; allow: boolean }
   | { type: 'answer'; id: string; answers?: Answer[] }
-  | { type: 'model' | 'agent' | 'mode' | 'lang'; value: string }
+  | { type: 'model' | 'agent' | 'mode' | 'lang' | 'effort'; value: string }
   | { type: 'cancel' }
   | { type: 'reset' }
 
@@ -99,6 +104,7 @@ export class Session {
     lang: Language = 'en',
     private preferred?: string,
     saved?: SavedSession,
+    launchMode: 'agent' | 'auto' | 'bypass' = 'agent',
   ) {
     this.state = {
       ...location,
@@ -106,7 +112,8 @@ export class Session {
       engine: engine.name,
       loading: true,
       busy: false,
-      mode: 'agent',
+      mode: launchMode,
+      canBypass: launchMode === 'bypass',
       models: [],
       agents: [],
       skills: [],
@@ -144,6 +151,7 @@ export class Session {
         updatedAt: saved.updatedAt,
         agent: saved.agent,
         model: saved.model,
+        effort: saved.effort,
         todos: saved.todos ?? [],
         tokens: saved.tokens,
         history: saved.history,
@@ -161,7 +169,8 @@ export class Session {
       updatedAt: this.state.updatedAt,
       agent,
       model: model ?? this.previousModel,
-      mode,
+      effort: this.state.effort,
+      mode: executionMode(mode),
       tokens,
       history,
       todos: this.state.todos,
@@ -181,6 +190,10 @@ export class Session {
 
   start() {
     return (this.started ??= this.initialize())
+  }
+  get locked() {
+    const s = this.state
+    return s.busy || !!s.auth || !!s.authBusy || (s.loading && !!this.started)
   }
   private async initialize() {
     try {
@@ -233,6 +246,13 @@ export class Session {
         Object.assign(s, e.catalog)
         s.models = s.models.filter((m) => allowed(m.id, m.provider))
         s.model = s.models.find((m) => keyOf(m) === key)
+        if (
+          s.model &&
+          s.effort &&
+          (!s.model.efforts?.includes(s.effort) ||
+            (this.previousModel && keyOf(this.previousModel) !== key))
+        )
+          s.effort = undefined
         if (s.model) this.previousModel = s.model
         this.selectSubscriptionModel()
         s.agent = s.agents.find((a) => a.id === (s.agent?.id ?? 'build')) ?? s.agents[0]
@@ -279,9 +299,21 @@ export class Session {
         break
       }
       case 'permission':
+        if (
+          !s.busy ||
+          !turn ||
+          this.deciding.has(e.request.id) ||
+          s.permissions.some((p) => p.id === e.request.id)
+        )
+          return
+        if (s.mode === 'bypass' || (s.mode === 'auto' && e.request.autoEligible === true)) {
+          void this.approveOnce(e.request, turn)
+          return
+        }
         s.permissions.push(e.request)
         break
       case 'resolved':
+        this.deciding.delete(e.id)
         s.permissions = s.permissions.filter((p) => p.id !== e.id)
         break
       case 'usage':
@@ -315,6 +347,20 @@ export class Session {
     this.publish()
   }
 
+  // Never send an "always" decision to a persistent engine. A transport
+  // failure must leave a visible request that the user can retry or reject.
+  private async approveOnce(request: Permission, turn: Turn) {
+    this.deciding.add(request.id)
+    try {
+      await this.engine.reply(request.id, true)
+    } catch (error) {
+      if (this.state.history.at(-1) !== turn || !this.deciding.delete(request.id)) return
+      this.state.permissions.push(request)
+      this.state.error = message(error)
+      this.publish()
+    }
+  }
+
   async dispatch(action: Action) {
     const s = this.state
     try {
@@ -322,7 +368,13 @@ export class Session {
         if (action.value === 'es' || action.value === 'en') s.lang = action.value
       } else if (action.type === 'mode') {
         if (s.busy || this.resetInProgress) return
-        if (action.value === 'agent' || action.value === 'plan' || action.value === 'ask')
+        if (
+          action.value === 'agent' ||
+          action.value === 'plan' ||
+          action.value === 'ask' ||
+          action.value === 'auto' ||
+          (action.value === 'bypass' && s.canBypass)
+        )
           s.mode = action.value
       } else if (action.type === 'answer') {
         if (!this.engine.answer || s.questions[0]?.id !== action.id || this.deciding.has(action.id))
@@ -379,9 +431,20 @@ export class Session {
           case 'agent':
             s.agent = s.agents.find((a) => a.id === action.value) ?? s.agent
             break
+          case 'effort':
+            if (action.value === 'default' || s.model?.efforts?.includes(action.value)) {
+              s.effort = action.value === 'default' ? undefined : action.value
+              s.error = undefined
+            } else
+              s.error =
+                s.lang === 'es'
+                  ? 'Este modelo no ofrece ese nivel. Usa /effort.'
+                  : 'This model does not offer that level. Use /effort.'
+            break
           case 'model': {
             const model = s.models.find((m) => keyOf(m) === action.value)
             if (model) {
+              if (!s.model || keyOf(model) !== keyOf(s.model)) s.effort = undefined
               s.model = model
               this.preferred = keyOf(model)
               this.previousModel = model
@@ -421,7 +484,8 @@ export class Session {
             s.draft = ''
             s.history.push({
               prompt: text,
-              mode: s.mode,
+              effort: s.effort ?? s.model.defaultEffort,
+              mode: executionMode(s.mode),
               agent: s.mode === 'plan' ? 'Plan' : s.agent.name,
               model: s.model,
               text: '',
@@ -431,8 +495,10 @@ export class Session {
             try {
               await this.engine.send({
                 text,
+                effort: s.effort,
+                auto: s.mode === 'auto',
                 model: s.model,
-                mode: s.mode,
+                mode: executionMode(s.mode),
                 agent: s.agent,
                 skill,
                 language: s.lang,
@@ -451,5 +517,13 @@ export class Session {
   close() {
     this.listeners.clear()
     return this.engine.close()
+  }
+  async remove() {
+    this.listeners.clear()
+    try {
+      if (this.reference) await this.engine.remove?.(this.reference)
+    } finally {
+      await this.engine.close()
+    }
   }
 }

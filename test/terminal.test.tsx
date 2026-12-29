@@ -102,6 +102,48 @@ test('keyboard tabs and reopening preserve drafts', async () => {
   }
 })
 
+test('native panel controls, effort and session deletion work with the mouse', async () => {
+  const app = new Workspace(new DemoEngine(), { workspace: 'app', branch: 'main' }, 'en', demoModel)
+  await app.start()
+  await app.dispatch({ type: 'new' })
+  const ui = await testRender(() => <Terminal app={app} files={[]} motion={false} exit={() => {}} />, {
+    width: 155,
+    height: 52,
+  })
+  const frame = async () => {
+    await ui.renderOnce()
+    return ui.captureCharFrame()
+  }
+  const click = async (line: string, symbol: string) => {
+    const rows = (await frame()).split('\n')
+    const y = rows.findLastIndex((r) => r.includes(line) && r.includes(symbol))
+    if (y < 0)
+      throw Error('Missing ' + line + ' ' + symbol + '\n' + rows.map((x) => x.trimEnd()).join('\n'))
+    await ui.mockMouse.click(rows[y]!.lastIndexOf(symbol), y)
+    await ui.renderOnce()
+  }
+  try {
+    await click('Context', '↖')
+    expect(await frame()).not.toContain('Sessions 2')
+    await click('Context', '↘')
+    expect(await frame()).toContain('Sessions 2')
+    await click('/effort', 'effort')
+    expect(await frame()).toContain('Model effort')
+    await click('high', 'high')
+    expect(app.state.effort).toBe('high')
+    await click('Session 1', '×')
+    expect(app.state.active).toBe('2')
+    expect(await frame()).toContain('Delete this session?')
+    ui.mockInput.pressArrow('down')
+    ui.mockInput.pressEnter()
+    await Bun.sleep(20)
+    expect(app.state.sessions.map((s) => s.id)).toEqual(['2'])
+  } finally {
+    ui.renderer.destroy()
+    await app.close()
+  }
+})
+
 test('brand frames and native provider art are distinct', () => {
   const images = ['brand', 'openai', 'gemini', 'claude', 'qwen', 'custom'].map((id) =>
     pixels(id).toString('base64'),

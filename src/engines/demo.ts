@@ -89,6 +89,7 @@ export class DemoEngine implements Engine {
           label,
           context: 200000,
           icon: identity(id, provider),
+          efforts: provider === 'openai' || provider === 'anthropic' ? ['low', 'medium', 'high'] : [],
         })),
         agents: [
           { id: 'build', name: 'Developer', description: 'TypeScript' },
@@ -136,7 +137,7 @@ export class DemoEngine implements Engine {
     })
     this.emit({
       type: 'permission',
-      request: { id: crypto.randomUUID(), action: 'edit', details: 'src/search.ts' },
+      request: { id: crypto.randomUUID(), action: 'edit', details: 'src/search.ts', autoEligible: true },
     })
   }
   async reply(id: string, allow: boolean) {

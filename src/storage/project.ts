@@ -4,15 +4,18 @@ import { isAbsolute, join } from 'node:path'
 
 // A locked-down terminal can deny access to the user's home. In that case
 // use the installation's private data folder, never the repository selected by --cwd.
-export function prepareStorage() {
+const local = join(import.meta.dir, '..', '..', '.bncf-local')
+export function existingHome() {
   const home = appHome()
-  const local = join(import.meta.dir, '..', '..', '.bncf-local')
   // A user launching the same installation from another shell must keep the
   // existing database, even if that shell now has write access to the profile.
   const persisted = (dir: string) =>
     existsSync(join(dir, 'sessions.db')) || existsSync(join(dir, 'workspaces.sqlite'))
-  const reuseLocal = !process.env.BNCF_HOME && !persisted(home) && persisted(local)
-  if (!reuseLocal) {
+  return !process.env.BNCF_HOME && !persisted(home) && persisted(local) ? local : home
+}
+export function prepareStorage() {
+  const home = existingHome()
+  if (home !== local || process.env.BNCF_HOME) {
     try {
       mkdirSync(home, { recursive: true, mode: 0o700 })
       return

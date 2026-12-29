@@ -21,6 +21,8 @@ import { nextTab, title, type SessionInfo } from '../core/workspace'
 import {
   activity,
   activityHeading,
+  approvalLabel,
+  effortLabel,
   agentLabel,
   duration,
   statusLabel,
@@ -145,6 +147,11 @@ export function Terminal(props: {
   onCleanup(off)
   const [light, changeTheme] = createSignal(false)
   const [panel, togglePanel] = createSignal(true)
+  const [expandedPanel, expand] = createSignal<string>()
+  const [deleteTarget, setDeleteTarget] = createSignal<string>()
+  const visible = (id: string) => !expandedPanel() || expandedPanel() === id
+  const listHeight = (count: number, max: number) =>
+    expandedPanel() ? Math.max(4, height() - 14) : Math.min(count, max)
   const [diff, showDiff] = createSignal(true)
   const [view, show] = createSignal<Menu | undefined>(props.app.state.auth ? 'connect' : undefined)
   const [query, search] = createSignal('')
@@ -160,11 +167,15 @@ export function Terminal(props: {
   const width = () => dimensions().width
   const height = () => dimensions().height
   const spacious = () => height() >= 44
-  const sideWidth = () => Math.min(52, Math.max(32, Math.round(width() * 0.216)))
+  const sideWidth = () =>
+    expandedPanel()
+      ? Math.min(84, Math.floor(width() * 0.46))
+      : Math.min(52, Math.max(32, Math.round(width() * 0.216)))
   const pickerWidth = () => Math.min(width() - 2, spacious() ? 86 : 74)
   const rowHeight = () => (spacious() ? 3 : 2)
   const sidebar = () => dimensions().width >= 78 && panel()
-  const compact = () => width() - (sidebar() ? sideWidth() : 0) < 72
+  const selectedMode = () => (s().mode === 'bypass' ? 'agent' : s().mode)
+  const compact = () => width() - (sidebar() ? sideWidth() : 0) < 88
   const turn = () => s().history.at(-1)
   const tasks = () => turn()?.tasks ?? []
   const permission = () => s().permissions[0]
@@ -195,7 +206,7 @@ export function Terminal(props: {
     const value = title(item, s().lang)
     return value.length > n ? value.slice(0, n - 1) + '…' : value
   }
-  const modal = createMemo(() => menu(s(), view() ?? 'commands', props.files))
+  const modal = createMemo(() => menu(s(), view() ?? 'commands', props.files, deleteTarget()))
   const options = createMemo(() => filter(modal().choices, query()))
   const rows = () => Math.max(2, Math.min(9, Math.floor((height() - 12) / rowHeight())))
   const start = () => Math.max(0, index() - rows() + 1)
@@ -252,6 +263,7 @@ export function Terminal(props: {
         break
       case 'panel':
         if (dimensions().width < 78) open('sessions')
+        else if (expandedPanel()) expand(undefined)
         else togglePanel((v) => !v)
         break
       case 'language':
@@ -298,7 +310,7 @@ export function Terminal(props: {
       open(result)
       return
     }
-    if (result.type === 'mode') {
+    if (result.type === 'mode' || result.type === 'effort') {
       input.setText('')
       void send(result)
       return
@@ -363,6 +375,9 @@ export function Terminal(props: {
     } else if (!view() && e.ctrl && key === 'p') {
       e.preventDefault()
       open('commands')
+    } else if (!view() && key === 'escape' && expandedPanel()) {
+      e.preventDefault()
+      expand(undefined)
     } else if (request && !view()) {
       if (key === 'escape' || (e.ctrl && key === 'return')) {
         e.preventDefault()
@@ -617,7 +632,6 @@ export function Terminal(props: {
     )
   }
   function Answer(p: { item: Turn }) {
-    const [raw, setRaw] = createSignal(false)
     const text = () => {
       s()
       return p.item.text
@@ -631,6 +645,7 @@ export function Terminal(props: {
         <Icon id={p.item.model.icon} />
         <text fg={theme().dim}>
           {p.item.model.id +
+            (p.item.effort ? ' · ' + p.item.effort : '') +
             ((s(), p.item.elapsedMs ?? 0) >= 1000 ? ' · ' + duration(p.item.elapsedMs!) : '') +
             (p.item.outputTokens ? ' · ↓ ' + short(p.item.outputTokens) + ' tokens' : '')}
         </text>
@@ -641,58 +656,54 @@ export function Terminal(props: {
         <box flexDirection="row" gap={1}>
           <text fg={theme().fg}>●</text>
           <box flexGrow={1} minWidth={0} gap={spacious() ? 1 : 0}>
-            <Show when={inActivity() && (raw() || !p.item.tasks.length)}>
+            <Show when={inActivity() && !p.item.tasks.length}>
               <box flexDirection="row" gap={1}>
                 {metadata()}
               </box>
             </Show>
-            <Show when={!raw()} fallback={<text fg={theme().fg}>{text()}</text>}>
-              <For each={(s(), turnParts(p.item))}>
-                {(part) =>
-                  typeof part === 'string' ? (
-                    <Markdown blocks={markdown(part)} />
-                  ) : (
-                    <box>
-                      <box flexDirection="row" gap={1}>
-                        <ActivityLabel tasks={part} />
-                        <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
-                      </box>
-                      <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
-                        <For each={part}>
-                          {(task) => (
-                            <text fg={theme().dim}>
-                              <span
-                                style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
-                              >
-                                {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
-                              </span>
-                              <span style={{ fg: theme().fg }}>{taskName(task)}</span>
-                              {[task.detail, taskStatus(s(), task), taskTime(task)]
-                                .filter(Boolean)
-                                .map((v) => ' · ' + v)
-                                .join('')}
-                            </text>
-                          )}
-                        </For>
-                      </box>
+            <For each={(s(), turnParts(p.item))}>
+              {(part) =>
+                typeof part === 'string' ? (
+                  <Markdown blocks={markdown(part)} />
+                ) : (
+                  <box>
+                    <box flexDirection="row" gap={1}>
+                      <ActivityLabel tasks={part} />
+                      <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
                     </box>
-                  )
-                }
-              </For>
-              <Show when={!text() && !p.item.tasks.length && s().busy}>
-                <text fg={theme().dim}>…</text>
-              </Show>
+                    <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
+                      <For each={part}>
+                        {(task) => (
+                          <text fg={theme().dim}>
+                            <span
+                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                            >
+                              {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
+                            </span>
+                            <span style={{ fg: theme().fg }}>{taskName(task)}</span>
+                            {[task.detail, taskStatus(s(), task), taskTime(task)]
+                              .filter(Boolean)
+                              .map((v) => ' · ' + v)
+                              .join('')}
+                          </text>
+                        )}
+                      </For>
+                    </box>
+                  </box>
+                )
+              }
+            </For>
+            <Show when={!text() && !p.item.tasks.length && s().busy}>
+              <text fg={theme().dim}>…</text>
             </Show>
             <Show when={p.item.interrupted}>
               <text fg={theme().dim}>{t('Interrumpido', 'Interrupted')}</text>
             </Show>
-            <box flexDirection="row" alignItems="center" gap={1}>
-              <Show when={!inActivity()}>{metadata()}</Show>
-              <box flexGrow={1} />
-              <Show when={!!text()}>
-                <Actions source={text()} raw={raw()} toggle={() => setRaw(!raw())} />
-              </Show>
-            </box>
+            <Show when={!inActivity()}>
+              <box flexDirection="row" alignItems="center" gap={1}>
+                {metadata()}
+              </box>
+            </Show>
           </box>
         </box>
       </box>
@@ -858,19 +869,33 @@ export function Terminal(props: {
     )
   }
 
-  function Group(p: { title: string; count?: string }) {
+  function Expand(p: { id: string }) {
+    const active = () => expandedPanel() === p.id
+    return (
+      <text
+        fg={active() ? theme().green : theme().dim}
+        onMouseDown={() => expand(active() ? undefined : p.id)}
+      >
+        {active() ? ' ↘↖ ' : ' ↖↘ '}
+      </text>
+    )
+  }
+  function Group(p: { id: string; title: string; count?: string }) {
     return (
       <box
         flexDirection="row"
         justifyContent="space-between"
-        border={['top']}
+        border={p.id === 'context' || !!expandedPanel() ? false : ['top']}
         borderColor={theme().rule}
-        marginTop={1}
+        marginTop={p.id === 'context' || expandedPanel() ? 0 : 1}
+        flexShrink={0}
       >
         <text fg={theme().fg}>
           <b>{p.title}</b>
         </text>
-        <text fg={theme().dim}>{p.count ?? ''}</text>
+        <box flexGrow={1} />
+        <Expand id={p.id} />
+        <text fg={p.id === 'context' ? theme().green : theme().dim}>{p.count ?? ''}</text>
       </box>
     )
   }
@@ -1161,10 +1186,10 @@ export function Terminal(props: {
                   <For each={modes}>
                     {(mode) => (
                       <text
-                        fg={s().mode === mode ? theme().green : theme().dim}
+                        fg={selectedMode() === mode ? theme().green : theme().dim}
                         onMouseDown={() => void send({ type: 'mode', value: mode })}
                       >
-                        {s().mode === mode
+                        {selectedMode() === mode
                           ? '[' + modeName(mode, s().lang) + ']'
                           : modeName(mode, s().lang)}
                       </text>
@@ -1176,15 +1201,22 @@ export function Terminal(props: {
                   </text>
                 </box>
                 <box flexGrow={1} />
-                <box flexDirection="row" gap={1} onMouseDown={() => open('models')}>
-                  <Show when={s().model}>{(model) => <Icon id={model().icon} />}</Show>
-                  <text fg={theme().fg}>
-                    {(s().model?.id ?? t('Elegir modelo', 'Select model')) + ' ▾'}
+                <box flexDirection="row" gap={1} minWidth={0}>
+                  <box flexDirection="row" gap={1} onMouseDown={() => open('models')} minWidth={0}>
+                    <Show when={s().model}>{(model) => <Icon id={model().icon} />}</Show>
+                    <text fg={theme().fg} truncate>
+                      {(s().model?.id ?? t('Elegir modelo', 'Select model')) + ' ▾'}
+                    </text>
+                  </box>
+                  <text fg={theme().dim} onMouseDown={() => open('effort')} truncate>
+                    {'/effort ' + effortLabel(s()) + ' ▾'}
                   </text>
+                  <Show when={!compact()}>
+                    <text fg={theme().green} onMouseDown={() => open('connect')}>
+                      {accountLabel(s())}
+                    </text>
+                  </Show>
                 </box>
-                <text fg={theme().green} onMouseDown={() => open('connect')}>
-                  {accountLabel(s())}
-                </text>
               </box>
             </box>
             <box
@@ -1204,16 +1236,12 @@ export function Terminal(props: {
                     )}
               </text>
               <box flexGrow={1} />
-              <box onMouseDown={() => open('permissions')}>
+              <box flexDirection="row" gap={1} onMouseDown={() => open('permissions')}>
                 <Icon id="ui-shield" />
+                <text fg={s().mode === 'bypass' ? theme().minus : theme().dim}>
+                  {approvalLabel(s())}
+                </text>
               </box>
-              <text fg={theme().dim}>
-                {s().mode === 'ask'
-                  ? t('Solo chat', 'Chat only')
-                  : s().mode === 'plan'
-                    ? t('Solo lectura', 'Read only')
-                    : t('Pedir permiso', 'Ask first')}
-              </text>
             </box>
           </box>
           <Show when={sidebar()}>
@@ -1225,187 +1253,242 @@ export function Terminal(props: {
               backgroundColor={theme().side}
               paddingX={2}
             >
-              <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false}>
-                <box marginTop={1} gap={spacious() ? 1 : 0}>
-                  <text fg={theme().fg}>
-                    <b>{t('Contexto', 'Context')}</b>
-                    <span style={{ fg: theme().green }}>
-                      {' '.repeat(sideWidth() - 18) + percent(s()) + '%'}
-                    </span>
-                  </text>
-                  <text fg={theme().rule}>
-                    <span style={{ fg: theme().green }}>
-                      {'▮'.repeat(Math.round((percent(s()) / 100) * (sideWidth() - 6)))}
-                    </span>
-                    {'▮'.repeat(sideWidth() - 6 - Math.round((percent(s()) / 100) * (sideWidth() - 6)))}
-                  </text>
-                  <text fg={theme().dim}>
-                    {short(s().tokens) +
-                      ' / ' +
-                      (s().model?.context ? short(s().model!.context) : '—') +
-                      ' tokens'}
-                  </text>
-                  <Group title={t('Tareas', 'Tasks')} count={todoCount(s().todos)} />
-                  <Show when={s().todos.length > 0}>
-                    <scrollbox height={Math.min(5, s().todos.length)} scrollX={false} flexShrink={0}>
-                      <For each={s().todos}>
-                        {(task) => (
-                          <text fg={theme().fg}>
-                            <span
-                              style={{ fg: task.status === 'cancelled' ? theme().dim : theme().green }}
-                            >
-                              {todoMark[task.status] + '  '}
-                            </span>
-                            {task.content}
-                          </text>
+              <Show when={expandedPanel() !== 'sessions'}>
+                <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false}>
+                  <box marginTop={1} gap={spacious() ? 1 : 0}>
+                    <Show when={visible('context')}>
+                      <Group id="context" title={t('Contexto', 'Context')} count={percent(s()) + '%'} />
+                      <text fg={theme().rule}>
+                        <span style={{ fg: theme().green }}>
+                          {'▮'.repeat(Math.round((percent(s()) / 100) * (sideWidth() - 6)))}
+                        </span>
+                        {'▮'.repeat(
+                          sideWidth() - 6 - Math.round((percent(s()) / 100) * (sideWidth() - 6)),
                         )}
-                      </For>
-                    </scrollbox>
-                  </Show>
-                  <Group title={t('Cambios', 'Changes')} count={String(sidebarFiles().length)} />
-                  <Show when={sidebarFiles().length > 0}>
-                    <scrollbox
-                      height={Math.min(4, sidebarFiles().length)}
-                      scrollX={false}
-                      flexShrink={0}
-                    >
-                      <For each={sidebarFiles()}>
-                        {(f) => (
-                          <text fg={theme().fg} onMouseDown={() => revealChange(f.file)}>
-                            {f.file + '  +' + f.additions + ' −' + f.deletions}
-                          </text>
-                        )}
-                      </For>
-                    </scrollbox>
-                  </Show>
-                  <Group
-                    title="MCP"
-                    count={
-                      s().services.filter((m) => m.status === 'connected').length +
-                      '/' +
-                      s().services.length
-                    }
-                  />
-                  <Show when={s().services.length > 0}>
-                    <scrollbox height={Math.min(4, s().services.length)} scrollX={false} flexShrink={0}>
-                      <For each={s().services}>
-                        {(m) => (
-                          <text fg={theme().fg} onMouseDown={() => open('mcp')}>
-                            <span style={{ fg: m.status === 'connected' ? theme().plus : theme().dim }}>
-                              ●{' '}
-                            </span>
-                            {m.name +
-                              '  ' +
-                              (tasks().some(
-                                (task) => task.server === m.name && waitingForApproval(s(), task),
-                              )
-                                ? t('Pendiente', 'Pending')
-                                : tasks().some(
-                                      (task) => task.server === m.name && task.status === 'running',
-                                    )
-                                  ? t('En uso', 'In use')
-                                  : statusLabel(s(), m.status))}
-                          </text>
-                        )}
-                      </For>
-                    </scrollbox>
-                  </Show>
-                  <text fg={theme().green} onMouseDown={() => open('mcp')}>
-                    {t('Gestionar MCP →', 'Manage MCP →')}
-                  </text>
-                  <Group title={t('Habilidades', 'Skills')} count={String(s().skills.length)} />
-                  <Show when={s().skills.length > 0}>
-                    <scrollbox height={Math.min(5, s().skills.length)} scrollX={false} flexShrink={0}>
-                      <For each={s().skills}>
-                        {(sk) => (
-                          <text
-                            fg={theme().link}
-                            onMouseDown={() => input.insertText('/' + sk.name + ' ')}
-                          >
-                            {'/' + sk.name}
-                          </text>
-                        )}
-                      </For>
-                    </scrollbox>
-                  </Show>
-                </box>
-              </scrollbox>
-              <box
-                border={['top']}
-                borderColor={theme().rule}
-                height={spacious() ? 3 : 2}
-                flexShrink={0}
-                alignItems="center"
-                flexDirection="row"
-              >
-                <text fg={theme().fg} onMouseDown={() => open('sessions')}>
-                  <b>{t('Sesiones', 'Sessions') + ' ' + s().sessions.length}</b>
-                </text>
-                <box flexGrow={1} />
-                <text fg={theme().green} onMouseDown={() => open('new')}>
-                  {' '}
-                  +{' '}
-                </text>
-              </box>
-              <scrollbox
-                scrollX={false}
-                height={Math.max(4, Math.floor(height() * 0.31))}
-                flexShrink={0}
-              >
-                <For each={grouped(s().sessions)}>
-                  {(section) => (
-                    <box>
-                      <text fg={theme().dim} onMouseDown={() => foldGroup(section.group)}>
-                        {(groupsClosed().has(section.group) ? '▸ ' : '▾ ') +
-                          groupLabel(section.group, s().lang) +
-                          ' · ' +
-                          section.items.length}
                       </text>
-                      <Show when={!groupsClosed().has(section.group)}>
-                        <For each={section.items}>
-                          {(item) => (
-                            <box onMouseDown={() => void send({ type: 'select', id: item.id })}>
-                              <box
-                                flexDirection="row"
-                                backgroundColor={item.id === s().active ? theme().panel : theme().side}
-                                height={spacious() ? 2 : 1}
-                                alignItems="center"
-                                gap={1}
-                              >
-                                <text fg={theme().green}>{item.id === s().active ? '▏' : ' '}</text>
-                                <Show when={item.model}>
-                                  <Icon id={item.model!.icon} />
-                                </Show>
-                                <text fg={item.id === s().active ? theme().fg : theme().dim}>
-                                  {label(item, sideWidth() - 14)}
-                                </text>
-                                <box flexGrow={1} />
-                                <text fg={theme().green}>
-                                  {status(item) ||
-                                    ago(item.updatedAt) ||
-                                    (s().active === item.id ? '✓' : '')}
-                                </text>
-                              </box>
-                              <Show when={item.summary && spacious()}>
-                                <text fg={theme().dim} wrapMode="none">
-                                  {'   ' + item.summary}
-                                </text>
-                              </Show>
-                              <For each={item.pulls}>
-                                {(pr) => (
-                                  <text fg={pr.checks === 'failed' ? theme().minus : theme().dim}>
-                                    {'  ╰ #' + pr.number + ' ' + checkLabel(pr.checks, s().lang)}
-                                  </text>
-                                )}
-                              </For>
-                            </box>
-                          )}
-                        </For>
+                      <text fg={theme().dim}>
+                        {short(s().tokens) +
+                          ' / ' +
+                          (s().model?.context ? short(s().model!.context) : '—') +
+                          ' tokens'}
+                      </text>
+                      <Show when={expandedPanel() === 'context'}>
+                        <text fg={theme().fg}>{s().model?.id}</text>
+                        <text fg={theme().dim}>{'/effort ' + effortLabel(s())}</text>
                       </Show>
-                    </box>
-                  )}
-                </For>
-              </scrollbox>
+                    </Show>
+                    <Show when={visible('tasks')}>
+                      <Group id="tasks" title={t('Tareas', 'Tasks')} count={todoCount(s().todos)} />
+                      <Show when={s().todos.length > 0}>
+                        <scrollbox
+                          height={listHeight(s().todos.length, 5)}
+                          scrollX={false}
+                          flexShrink={0}
+                        >
+                          <For each={s().todos}>
+                            {(task) => (
+                              <text fg={theme().fg}>
+                                <span
+                                  style={{
+                                    fg: task.status === 'cancelled' ? theme().dim : theme().green,
+                                  }}
+                                >
+                                  {todoMark[task.status] + '  '}
+                                </span>
+                                {task.content}
+                              </text>
+                            )}
+                          </For>
+                        </scrollbox>
+                      </Show>
+                    </Show>
+                    <Show when={visible('changes')}>
+                      <Group
+                        id="changes"
+                        title={t('Cambios', 'Changes')}
+                        count={String(sidebarFiles().length)}
+                      />
+                      <Show when={sidebarFiles().length > 0}>
+                        <scrollbox
+                          height={listHeight(sidebarFiles().length, 4)}
+                          scrollX={false}
+                          flexShrink={0}
+                        >
+                          <For each={sidebarFiles()}>
+                            {(f) => (
+                              <text fg={theme().fg} onMouseDown={() => revealChange(f.file)}>
+                                {f.file + '  +' + f.additions + ' −' + f.deletions}
+                              </text>
+                            )}
+                          </For>
+                        </scrollbox>
+                      </Show>
+                    </Show>
+                    <Show when={visible('mcp')}>
+                      <Group
+                        id="mcp"
+                        title="MCP"
+                        count={
+                          s().services.filter((m) => m.status === 'connected').length +
+                          '/' +
+                          s().services.length
+                        }
+                      />
+                      <Show when={s().services.length > 0}>
+                        <scrollbox
+                          height={listHeight(s().services.length, 4)}
+                          scrollX={false}
+                          flexShrink={0}
+                        >
+                          <For each={s().services}>
+                            {(m) => (
+                              <text fg={theme().fg} onMouseDown={() => open('mcp')}>
+                                <span
+                                  style={{ fg: m.status === 'connected' ? theme().plus : theme().dim }}
+                                >
+                                  ●{' '}
+                                </span>
+                                {m.name +
+                                  '  ' +
+                                  (tasks().some(
+                                    (task) => task.server === m.name && waitingForApproval(s(), task),
+                                  )
+                                    ? t('Pendiente', 'Pending')
+                                    : tasks().some(
+                                          (task) => task.server === m.name && task.status === 'running',
+                                        )
+                                      ? t('En uso', 'In use')
+                                      : statusLabel(s(), m.status))}
+                              </text>
+                            )}
+                          </For>
+                        </scrollbox>
+                      </Show>
+                      <text fg={theme().green} onMouseDown={() => open('mcp')}>
+                        {t('Gestionar MCP →', 'Manage MCP →')}
+                      </text>
+                    </Show>
+                    <Show when={visible('skills')}>
+                      <Group
+                        id="skills"
+                        title={t('Habilidades', 'Skills')}
+                        count={String(s().skills.length)}
+                      />
+                      <Show when={s().skills.length > 0}>
+                        <scrollbox
+                          height={listHeight(s().skills.length, 5)}
+                          scrollX={false}
+                          flexShrink={0}
+                        >
+                          <For each={s().skills}>
+                            {(sk) => (
+                              <text
+                                fg={theme().link}
+                                onMouseDown={() => input.insertText('/' + sk.name + ' ')}
+                              >
+                                {'/' + sk.name + (expandedPanel() ? '  ·  ' + sk.description : '')}
+                              </text>
+                            )}
+                          </For>
+                        </scrollbox>
+                      </Show>
+                    </Show>
+                  </box>
+                </scrollbox>
+              </Show>
+              <Show when={visible('sessions')}>
+                <box
+                  border={['top']}
+                  borderColor={theme().rule}
+                  height={spacious() ? 3 : 2}
+                  flexShrink={0}
+                  alignItems="center"
+                  flexDirection="row"
+                >
+                  <text fg={theme().fg} onMouseDown={() => open('sessions')}>
+                    <b>{t('Sesiones', 'Sessions') + ' ' + s().sessions.length}</b>
+                  </text>
+                  <box flexGrow={1} />
+                  <Expand id="sessions" />
+                  <text fg={theme().green} onMouseDown={() => open('new')}>
+                    {' '}
+                    +{' '}
+                  </text>
+                </box>
+                <scrollbox
+                  scrollX={false}
+                  height={expandedPanel() ? undefined : Math.max(4, Math.floor(height() * 0.31))}
+                  flexGrow={expandedPanel() ? 1 : 0}
+                  minHeight={0}
+                  flexShrink={0}
+                >
+                  <For each={grouped(s().sessions)}>
+                    {(section) => (
+                      <box>
+                        <text fg={theme().dim} onMouseDown={() => foldGroup(section.group)}>
+                          {(groupsClosed().has(section.group) ? '▸ ' : '▾ ') +
+                            groupLabel(section.group, s().lang) +
+                            ' · ' +
+                            section.items.length}
+                        </text>
+                        <Show when={!groupsClosed().has(section.group)}>
+                          <For each={section.items}>
+                            {(item) => (
+                              <box onMouseDown={() => void send({ type: 'select', id: item.id })}>
+                                <box
+                                  flexDirection="row"
+                                  backgroundColor={item.id === s().active ? theme().panel : theme().side}
+                                  height={spacious() ? 2 : 1}
+                                  alignItems="center"
+                                  gap={1}
+                                >
+                                  <text fg={theme().green}>{item.id === s().active ? '▏' : ' '}</text>
+                                  <Show when={item.model}>
+                                    <Icon id={item.model!.icon} />
+                                  </Show>
+                                  <text fg={item.id === s().active ? theme().fg : theme().dim}>
+                                    {label(item, sideWidth() - 18)}
+                                  </text>
+                                  <box flexGrow={1} />
+                                  <text fg={theme().green}>
+                                    {status(item) ||
+                                      ago(item.updatedAt) ||
+                                      (s().active === item.id ? '✓' : '')}
+                                  </text>
+                                  <text
+                                    fg={theme().dim}
+                                    onMouseDown={(e) => {
+                                      e.stopPropagation()
+                                      setDeleteTarget(item.id)
+                                      search('')
+                                      select(0)
+                                      show('delete')
+                                    }}
+                                  >
+                                    {' × '}
+                                  </text>
+                                </box>
+                                <Show when={item.summary && spacious()}>
+                                  <text fg={theme().dim} wrapMode="none">
+                                    {'   ' + item.summary}
+                                  </text>
+                                </Show>
+                                <For each={item.pulls}>
+                                  {(pr) => (
+                                    <text fg={pr.checks === 'failed' ? theme().minus : theme().dim}>
+                                      {'  ╰ #' + pr.number + ' ' + checkLabel(pr.checks, s().lang)}
+                                    </text>
+                                  )}
+                                </For>
+                              </box>
+                            )}
+                          </For>
+                        </Show>
+                      </box>
+                    )}
+                  </For>
+                </scrollbox>
+              </Show>
               <text marginY={spacious() ? 1 : 0} fg={theme().dim} onMouseDown={() => open('connect')}>
                 {s().engine + '  ·  /connect'}
               </text>
@@ -1503,19 +1586,21 @@ export function Terminal(props: {
                 </box>
               }
             >
-              <input
-                focused
-                value={query()}
-                onInput={(q) => {
-                  search(q)
-                  select(0)
-                }}
-                placeholder={t('Filtrar…', 'Filter…')}
-                focusedTextColor={theme().fg}
-                focusedBackgroundColor={theme().panel}
-                cursorColor={theme().green}
-                marginY={1}
-              />
+              <Show when={view() !== 'delete'}>
+                <input
+                  focused
+                  value={query()}
+                  onInput={(q) => {
+                    search(q)
+                    select(0)
+                  }}
+                  placeholder={t('Filtrar…', 'Filter…')}
+                  focusedTextColor={theme().fg}
+                  focusedBackgroundColor={theme().panel}
+                  cursorColor={theme().green}
+                  marginY={1}
+                />
+              </Show>
             </Show>
             <For each={options().slice(start(), start() + rows())}>
               {(opt, i) => (
@@ -1534,7 +1619,16 @@ export function Terminal(props: {
                     <Icon id={opt.icon!} medium />
                   </Show>
                   <box flexGrow={1} minWidth={0}>
-                    <text wrapMode="none" fg={index() === i() + start() ? theme().green : theme().fg}>
+                    <text
+                      wrapMode="none"
+                      fg={
+                        opt.action?.type === 'delete'
+                          ? theme().minus
+                          : index() === i() + start()
+                            ? theme().green
+                            : theme().fg
+                      }
+                    >
                       <b>{opt.name}</b>
                     </text>
                     <text wrapMode="none" fg={theme().dim}>

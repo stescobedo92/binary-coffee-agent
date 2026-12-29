@@ -9,6 +9,7 @@ export interface SavedSession {
   updatedAt?: number
   reference?: string
   model?: Model
+  effort?: string
   agent?: Agent
   mode: Mode
   tokens: number
@@ -29,6 +30,6 @@ export interface Layout {
 
 export interface WorkspaceStore {
   load(): (Layout & { sessions: SavedSession[] }) | undefined
-  save(layout: Layout, changed: SavedSession[]): void
+  save(layout: Layout, changed: SavedSession[], removed?: string): void
   close(): void
 }

@@ -18,6 +18,7 @@ import { identity } from '../core/identity'
 import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
 import { readTodos, failureKind, questionForm } from './agent-tools'
+import { autoEligible } from './auto'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
 // when two servers share a prefix, e.g. github and github_enterprise.
@@ -180,14 +181,25 @@ export class OpenCodeEngine implements Engine {
       this.initializing = false
       if (this.refreshPending && !this.abort.signal.aborted) this.schedule()
     }
-    if (reference) {
-      const saved = await this.sdk.sessions.get({ sessionID: reference })
-      if (
-        projectKey(projectRoot(saved.location.directory)) !==
-        projectKey(projectRoot(this.options.directory))
-      )
-        throw Error('La conversación pertenece a otro proyecto.')
-      this.session = saved.id
+    if (reference) this.session = await this.projectSession(this.sdk, reference)
+  }
+  private async projectSession(sdk: OpenCode.Interface, reference: string) {
+    const saved = await sdk.sessions.get({ sessionID: reference })
+    if (
+      projectKey(projectRoot(saved.location.directory)) !==
+      projectKey(projectRoot(this.options.directory))
+    )
+      throw Error('La conversación pertenece a otro proyecto.')
+    return saved.id
+  }
+  async remove(reference: string) {
+    // Restored tabs may have never been opened in this process.
+    const sdk = this.sdk ?? (await this.pool.acquire())
+    try {
+      const sessionID = await this.projectSession(sdk, reference)
+      await sdk.sessions.remove({ sessionID })
+    } finally {
+      if (!this.sdk) await this.pool.release()
     }
   }
 
@@ -260,6 +272,16 @@ export class OpenCodeEngine implements Engine {
             label: labels.get(m.providerID)!,
             context: m.limit.context,
             icon: identity(m.id, m.providerID, m.family),
+            defaultEffort: m.variants.find(
+              (v) => v.id === m.experimental?.defaultVariant && v.id === safeText(v.id),
+            )?.id,
+            efforts: [
+              ...new Set(
+                m.variants
+                  .map((v) => v.id)
+                  .filter((id) => id && id !== 'default' && id === safeText(id)),
+              ),
+            ],
           }))
           .sort((a, b) => a.provider.localeCompare(b.provider)),
         agents: agents.data
@@ -297,7 +319,7 @@ export class OpenCodeEngine implements Engine {
     this.applied.clear()
     this.running = true
     try {
-      const model = { id: p.model.id, providerID: p.model.provider }
+      const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
       const agent = p.mode === 'plan' ? 'plan' : p.agent.id
       if (!this.session) {
         const session = await this.sdk.sessions.create({
@@ -425,6 +447,9 @@ export class OpenCodeEngine implements Engine {
           details: safeText(details),
           files,
           taskID: e.data.source?.id,
+          autoEligible:
+            this.current?.auto === true &&
+            autoEligible(this.options.directory, pendingTask, action, resources, metadata?.files),
         },
       })
       return

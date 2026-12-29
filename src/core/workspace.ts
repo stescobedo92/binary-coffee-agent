@@ -18,6 +18,7 @@ export type TabAction =
   | Exclude<Action, { type: 'reset' }>
   | { type: 'new' }
   | { type: 'select' | 'close'; id: string }
+  | { type: 'delete'; id: string; confirmed: true }
   | { type: 'draft'; text: string }
 export interface SessionInfo {
   id: string
@@ -26,6 +27,7 @@ export interface SessionInfo {
   updatedAt?: number
   unread?: boolean
   interrupted?: boolean
+  locked?: boolean
   pulls?: Pull[]
   model?: Model
   status: 'idle' | 'busy' | 'permission' | 'error' | 'unread'
@@ -87,12 +89,13 @@ export class Workspace {
     preferred?: string,
     private store?: WorkspaceStore,
     private reviews?: ReviewSource,
+    private readonly launchMode: 'agent' | 'auto' | 'bypass' = 'agent',
   ) {
     const prior = store?.load()
     this.langChosen = !!lang || !!prior?.langChosen
     this.restored = !!prior
     if (!prior) {
-      this.add(new Session(engine, location, lang, preferred))
+      this.add(new Session(engine, location, lang, preferred, undefined, launchMode))
       this.layoutChanged = true
       return
     }
@@ -107,6 +110,7 @@ export class Workspace {
           lang ?? (prior.langChosen ? prior.lang : 'en'),
           item.id === this.active && engine.name !== 'Demo' ? preferred : undefined,
           item,
+          launchMode,
         ),
         item.id,
         item.unread,
@@ -130,6 +134,7 @@ export class Workspace {
           updatedAt,
           unread: entry.unread,
           interrupted: turn?.interrupted,
+          locked: entry.session.locked,
           pulls: entry.references.map((number) => ({ number, checks: this.checks.get(number) })),
           title: history[0]?.prompt.replace(/\s+/g, ' ').slice(0, 90) ?? '',
           model,
@@ -187,15 +192,17 @@ export class Workspace {
       if (this.saveError) this.publish()
     }, 250)
   }
-  private flush() {
+  private flush(removed?: string) {
     clearTimeout(this.timer)
     this.timer = undefined
     if (!this.store || this.closed || (!this.layoutChanged && !this.dirty.size)) return
     try {
-      const changed = Array.from(this.dirty, (id) => {
-        const entry = this.entries.get(id)!
-        return entry.session.snapshot(id, entry.unread)
-      })
+      const changed = Array.from(this.dirty)
+        .filter((id) => id !== removed)
+        .map((id) => {
+          const entry = this.entries.get(id)!
+          return entry.session.snapshot(id, entry.unread)
+        })
       this.store.save(
         {
           version: 1,
@@ -205,6 +212,7 @@ export class Workspace {
           open: this.open,
         },
         changed,
+        removed,
       )
       this.dirty.clear()
       this.layoutChanged = false
@@ -212,6 +220,69 @@ export class Workspace {
     } catch (error) {
       this.saveError = 'bncf · ' + message(error)
     }
+  }
+  private newSession() {
+    const previous = this.current.state
+    const next = new Session(
+      this.current.engine.fork(),
+      this.location,
+      previous.lang,
+      previous.model ? keyOf(previous.model) : undefined,
+      undefined,
+      this.launchMode,
+    )
+    next.state.agent = previous.agent
+    return this.add(next)
+  }
+
+  private async remove(id: string) {
+    const entry = this.entries.get(id)
+    if (!entry || entry.session.locked) return
+    const previous = { open: this.open, active: this.active }
+    const index = this.open.indexOf(id)
+    this.open = this.open.filter((key) => key !== id)
+    let created: string | undefined
+    if (!this.open.length) {
+      const recent = Array.from(this.entries.values())
+        .filter((other) => other !== entry)
+        .sort((a, b) => (b.session.state.updatedAt ?? 0) - (a.session.state.updatedAt ?? 0))[0]
+      this.open.push(recent?.id ?? (created = this.newSession()))
+    }
+    if (id === this.active) this.active = this.open[Math.min(index, this.open.length - 1)]!
+    const next = this.entries.get(this.active)!
+    const unread = next.unread
+    if (unread) this.dirty.add(this.active)
+    next.unread = false
+    // Commit layout and history together before discarding a live adapter.
+    // A conflicting writer must never cause deletion in the SDK.
+    this.layoutChanged = true
+    this.flush(id)
+    if (this.saveError) {
+      this.open = previous.open
+      this.active = previous.active
+      next.unread = unread
+      if (created) {
+        this.entries.delete(created)
+        this.dirty.delete(created)
+        await next.session.close()
+      }
+      this.publish()
+      return
+    }
+    this.entries.delete(id)
+    this.dirty.delete(id)
+    this.publish()
+    const ready = next.session.start()
+    try {
+      await entry.session.remove()
+    } catch {
+      next.session.state.error =
+        this.current.state.lang === 'es'
+          ? 'Sesión eliminada de bncf. No se pudo borrar la copia del motor.'
+          : 'Session removed from bncf. The engine copy could not be deleted.'
+      this.publish()
+    }
+    await ready
   }
   setDraft(text: string, source = this.active) {
     const entry = this.entries.get(source)
@@ -293,18 +364,12 @@ export class Workspace {
       case 'draft':
         this.setDraft(action.text, source)
         return
-      case 'new': {
-        const previous = this.current.state
-        const next = new Session(
-          this.current.engine.fork(),
-          this.location,
-          previous.lang,
-          previous.model ? keyOf(previous.model) : undefined,
-        )
-        next.state.agent = previous.agent
-        await this.focus(this.add(next))
+      case 'new':
+        await this.focus(this.newSession())
         break
-      }
+      case 'delete':
+        if (action.confirmed === true) await this.remove(action.id)
+        break
       case 'select':
         await this.focus(action.id)
         break

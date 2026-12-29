@@ -36,7 +36,7 @@ const browser = await chromium.launch({
   ignoreDefaultArgs: ['--hide-scrollbars'],
 })
 const errors = []
-async function run(dir, action, demo = true, trust = false) {
+async function run(dir, action, demo = true, trust = false, args = []) {
   const cwd = join(home, dir, 'app')
   mkdirSync(cwd, { recursive: true })
   if (!existsSync(join(cwd, '.git')))
@@ -61,6 +61,7 @@ async function run(dir, action, demo = true, trust = false) {
       ...(dir === 'a' ? ['--lang', 'es', '--no-motion'] : []),
       ...(demo ? ['--demo'] : []),
       ...(trust ? ['--trust-project'] : []),
+      ...args,
     ],
     { env, stdio: ['ignore', 'pipe', 'pipe'] },
   )
@@ -81,6 +82,8 @@ async function run(dir, action, demo = true, trust = false) {
     await page.waitForSelector('#startup:not([hidden])')
     assert.equal(await page.locator('#trustPath').innerText(), cwd)
     assert.equal(await page.locator('#tabs [role=tab]').count(), 0)
+    if (args.includes('--dangerously-skip-permissions'))
+      assert.match(await page.locator('#trustScope').innerText(), /without confirmation/)
     assert.equal(
       await page.locator('#trustTitle').textContent(),
       dir === 'a' ? '¿Confías en esta carpeta?' : 'Do you trust this folder?',
@@ -238,6 +241,85 @@ async function testAgent() {
 
 try {
   await testAgent()
+  await run('panels', async (p, active, snap) => {
+    const info = p.locator('#info')
+    const normal = await info.boundingBox()
+    for (const id of ['context', 'tasks', 'changes', 'mcp', 'skills', 'sessions']) {
+      const toggle = p.locator(id === 'sessions' ? '#boardToggle' : '[data-expand=' + id + ']')
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      assert.ok((await info.boundingBox()).width > normal.width)
+      assert.equal(await info.locator('section:visible').count(), 1)
+      if (id === 'tasks') await snap('TareasAmpliadas')
+      if (id === 'changes') await p.keyboard.press('Escape')
+      else await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      assert.equal((await info.boundingBox()).width, normal.width)
+    }
+    await p.locator('#effort').click()
+    await p.locator('.choice', { hasText: 'high' }).click()
+    await p.locator('#effort', { hasText: 'high' }).waitFor()
+    await p.locator('[data-mode=auto]').click()
+    await p.waitForSelector('[data-mode=auto][aria-pressed=true]')
+    await p.keyboard.press('Control+n')
+    await active(2)
+    await p.locator('#prompt').fill('A draft to delete')
+    await p.keyboard.press('Control+n')
+    await active(3)
+    const remove = (id) => p.locator('.delete-session[data-id="' + id + '"]')
+    await remove(2).click()
+    await p.waitForSelector('.confirm-delete')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('#picker', { state: 'hidden' })
+    assert.equal(await p.locator('.session').count(), 3)
+    await p.locator('.close[data-id="2"]').click()
+    await p.waitForSelector('#tab-2', { state: 'detached' })
+    await remove(2).click()
+    await snap('EliminarSesion')
+    await p.locator('.confirm-delete').click()
+    await remove(2).waitFor({ state: 'detached' })
+    await active(3)
+    await remove(3).click()
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('Enter')
+    await active(1)
+    await p.waitForSelector('[data-mode=auto][aria-pressed=true]')
+    await snap('ModoAuto')
+    assert.match(await p.locator('#effort').innerText(), /high/)
+    assert.equal(await p.locator('#log .turn-heading .tools').count(), 0)
+    assert.equal(await p.locator('.patch .copy').count(), 1)
+  })
+  await run('panels', async (p, active) => {
+    await active(1)
+    assert.equal(await p.locator('.session').count(), 1)
+    assert.match(await p.locator('#effort').innerText(), /high/)
+    assert.equal(await p.locator('#perms').innerText(), 'Ask first')
+    await p.locator('.delete-session').click()
+    await p.locator('.confirm-delete').click()
+    await active(2)
+    assert.equal(await p.locator('.response').count(), 0)
+    assert.equal(await p.locator('.session').count(), 1)
+    assert.equal(await p.locator('#prompt').inputValue(), '')
+  })
+  for (const args of [['--auto'], ['--mode', 'auto'], ['--dangerously-skip-permissions'], []]) {
+    await run(
+      'policy',
+      async (p) => {
+        const bypass = args.includes('--dangerously-skip-permissions')
+        assert.equal(
+          await p.locator('#perms').innerText(),
+          bypass ? '⚠ Bypass permissions' : args.length ? 'Auto · project' : 'Ask first',
+        )
+        await p.locator('[data-action=permissions]').click()
+        assert.equal(await p.locator('.choice', { hasText: 'Bypass' }).count(), bypass ? 1 : 0)
+        await p.keyboard.press('Escape')
+      },
+      true,
+      false,
+      args,
+    )
+  }
+  console.log('PASS panel expansion, deletion and restart, effort, CLI Auto and temporary bypass')
   for (const allow of [true, false]) {
     await run(
       'project-mcp',
@@ -444,11 +526,8 @@ try {
     await python.locator('.markdown').click()
     assert.match(await python.locator('.raw').innerText(), /```python/)
     await python.locator('.preview').click()
-    await p.locator('.turn-heading .copy').click()
-    assert.match(await p.evaluate(() => window.copied), /\*\*GPT-6.3 Astra\*\*/)
-    await p.locator('.turn-heading .markdown').click()
-    assert.match(await p.locator('.reply > .raw').innerText(), /```diff/)
-    await p.locator('.turn-heading .preview').click()
+    assert.equal(await p.locator('.turn-heading .tools').count(), 0)
+    assert.equal(await p.locator('.tools:not(.patch .tools, .snippet .tools)').count(), 0)
     await snap('Markdown')
     await python.locator('.file').click()
     assert.equal(await python.locator('code').count(), 0)

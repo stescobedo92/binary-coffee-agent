@@ -1969,8 +1969,57 @@ aside h2 {
 #info.board {
   width: min(46vw, 680px);
 }
-#info.board #overview {
+#info.board[data-section='sessions'] #overview,
+#info.board:not([data-section='sessions']) .sessions,
+#info.board #overview .group:not(.expanded),
+#overview .group:not(.expanded) :is(.panel-empty, .context-detail) {
   display: none;
+}
+#info.board #overview .group.expanded {
+  flex: 1 1 0;
+  min-height: 0;
+  border: none;
+  padding-top: 0;
+  font-size: 14px;
+}
+#info.board #overview .expanded .panel-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+#info.board #overview .expanded .panel-list button {
+  padding: 8px 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#info.board #overview .expanded [data-action='skill'] span {
+  white-space: normal;
+  max-width: none;
+}
+#info.board #overview .expanded [data-action='skill'] .link {
+  flex: 0 0 32%;
+}
+#overview .context-detail {
+  display: grid;
+  overflow-wrap: anywhere;
+  gap: 8px;
+  margin-top: 18px;
+}
+#info #overview .expand-panel {
+  color: var(--dim);
+  padding: 3px 5px;
+  width: auto;
+  margin-right: 7px;
+  border-radius: 3px;
+}
+#info #overview .expand-panel:hover,
+#info #boardToggle:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+#info #overview .expand-panel svg {
+  width: 16px;
+  height: 16px;
 }
 .board .sessions {
   display: flex;
@@ -2039,11 +2088,42 @@ aside h2 {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: start;
-  padding: 8px 6px;
+  padding: 8px 29px 8px 6px;
   margin-bottom: 4px;
   color: var(--txt);
   white-space: normal;
   line-height: 1.5;
+}
+.session-row {
+  position: relative;
+}
+#sessionList .delete-session {
+  position: absolute;
+  top: 5px;
+  right: 2px;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  justify-content: center;
+  color: var(--quiet);
+  font-size: 17px;
+  line-height: 1;
+}
+#sessionList .delete-session:is(:focus-visible, :hover),
+.choice.confirm-delete.active {
+  color: var(--minus);
+  background: var(--del);
+  box-shadow: none;
+}
+.choice.confirm-delete .model-id,
+#trustScope.danger,
+[data-action='permissions'].danger,
+[data-action='permissions'].danger svg {
+  color: var(--minus);
+}
+#info.board #sessionList .delete-session {
+  top: 10px;
+  right: 5px;
 }
 #sessionList .active {
   background: var(--panel);
@@ -2175,7 +2255,7 @@ aside h2 {
   color: var(--plus);
 }
 #info.board #sessionList .session {
-  padding: 12px 8px;
+  padding: 12px 36px 12px 8px;
   font-size: 14px;
   gap: 14px;
 }

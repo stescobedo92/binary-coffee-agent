@@ -11,6 +11,8 @@ import type { Change, Model, Task } from '../core/engine'
 import {
   activity,
   activityHeading,
+  approvalLabel,
+  effortLabel,
   agentLabel,
   duration,
   statusLabel,
@@ -121,7 +123,7 @@ function drawAuth() {
   const active = !!challenge && current === 'connect'
   credentials.hidden = !active
   dialog.querySelector<HTMLElement>('.d-footer')!.hidden = active
-  query.hidden = active
+  query.hidden = active || current === 'delete'
   el('options').hidden = active
   if (!active) {
     privateInput.value = ''
@@ -620,23 +622,21 @@ function transcript(autoscroll = true) {
     const key = state.active + '/' + turnIndex
     const reply = node('div', 'reply')
     const meta = node('span', 'turn-heading', identity(turn.model))
+    if (turn.effort) meta.append(span('muted', '· ' + turn.effort))
     if (turn.elapsedMs && turn.elapsedMs >= 1000)
       meta.append(span('quiet', '· ' + duration(turn.elapsedMs)))
     if (turn.outputTokens) meta.append(span('quiet', '· ↓ ' + short(turn.outputTokens) + ' tokens'))
     const inActivity = activityModel(turn)
-    if (inActivity && (!turn.tasks.length || rawViews.has(key))) reply.append(meta)
-    if (rawViews.has(key)) reply.append(node('pre', 'raw', turn.text))
-    else {
-      for (const [i, part] of turnParts(turn).entries()) {
-        const partKey = key + '/part/' + i
-        reply.append(
-          typeof part === 'string'
-            ? renderMarkdown(markdown(part), partKey)
-            : activityRows(part, partKey, inActivity && !meta.parentElement ? meta : undefined),
-        )
-      }
-      if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
+    if (inActivity && !turn.tasks.length) reply.append(meta)
+    for (const [i, part] of turnParts(turn).entries()) {
+      const partKey = key + '/part/' + i
+      reply.append(
+        typeof part === 'string'
+          ? renderMarkdown(markdown(part), partKey)
+          : activityRows(part, partKey, inActivity && !meta.parentElement ? meta : undefined),
+      )
     }
+    if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
     if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
     const latest = turn === state.history.at(-1)
     const ask = latest ? state.permissions[0] : undefined
@@ -679,24 +679,7 @@ function transcript(autoscroll = true) {
           ),
         )
     }
-    const footer = inActivity ? node('div', 'turn-heading response-actions') : meta
-    footer.dataset.turnActions = String(turnIndex)
-    if (turn.text)
-      footer.append(
-        space(),
-        actions(key, turn.text, t('Copiar respuesta', 'Copy response'), () => {
-          const offset = footer.getBoundingClientRect().top
-          transcript(false)
-          const next = log.querySelector<HTMLElement>('[data-turn-actions="' + turnIndex + '"]')
-          if (next) {
-            log.scrollTop += next.getBoundingClientRect().top - offset
-            next
-              .querySelector<HTMLButtonElement>('.tools button:last-child')
-              ?.focus({ preventScroll: true })
-          }
-        }),
-      )
-    if (!inActivity || turn.text) reply.append(footer)
+    if (!inActivity) reply.append(meta)
     content.append(
       node('div', 'prompt', node('b', '', '❯'), prompt),
       node('div', 'turn response', span('dot', '●'), reply),
@@ -709,25 +692,55 @@ function transcript(autoscroll = true) {
 }
 const boardFilter = el<HTMLInputElement>('boardFilter')
 const foldedGroups = new Set<string>()
-const boardOpen = () => el('info').classList.contains('board')
+const infoPanel = el('info')
+const boardOpen = () => infoPanel.classList.contains('board')
 let selectedSession: string | undefined
-function toggleBoard(open: boolean) {
+let deleteTarget: string | undefined
+let overviewOffset = 0
+function toggleBoard(open: boolean, panel = 'sessions') {
   if (dialog.open) dialog.close()
-  el('info').classList.toggle('board', open)
-  el('boardToggle').setAttribute('aria-expanded', String(open))
-  el('boardToggle').replaceChildren(symbolIcon(open ? 'shrink' : 'expand'))
-  boardFilter.hidden = !open
+  const overview = el('overview')
+  if (!boardOpen()) overviewOffset = overview.scrollTop
+  infoPanel.classList.toggle('board', open)
+  infoPanel.dataset.section = open ? panel : ''
+  const sessions = open && panel === 'sessions'
+  boardFilter.hidden = !sessions
   boardFilter.value = ''
   selectedSession = undefined
+  updateToggles()
+  overview.scrollTop = open ? 0 : overviewOffset
   if (open) {
     shell.classList.remove('hide-side')
     if (small.matches) shell.classList.add('show-side')
-    boardFilter.focus()
+    if (sessions) boardFilter.focus()
+    else
+      el('panel-' + panel)
+        .querySelector('button')
+        ?.focus({ preventScroll: true })
   } else {
-    shell.classList.remove('show-side')
-    input.focus()
+    input.focus({ preventScroll: true })
   }
-  sessionList(true)
+  sessionList(panel === 'sessions' && !open)
+}
+function updateToggles() {
+  const sessions = infoPanel.dataset.section === 'sessions'
+  const boardToggle = el('boardToggle')
+  boardToggle.title = sessions
+    ? t('Contraer sesiones', 'Collapse sessions')
+    : t('Ampliar sesiones', 'Expand sessions')
+  boardToggle.setAttribute('aria-label', boardToggle.title)
+  boardToggle.setAttribute('aria-expanded', String(sessions))
+  boardToggle.replaceChildren(symbolIcon(sessions ? 'shrink' : 'expand'))
+  for (const control of infoPanel.querySelectorAll<HTMLButtonElement>('[data-expand]')) {
+    const expanded = infoPanel.dataset.section === control.dataset.expand
+    control.closest('section')!.classList.toggle('expanded', expanded)
+    const label =
+      (expanded ? t('Contraer ', 'Collapse ') : t('Ampliar ', 'Expand ')) + control.dataset.name
+    control.setAttribute('aria-expanded', String(expanded))
+    control.setAttribute('aria-label', label)
+    control.title = label
+    control.replaceChildren(symbolIcon(expanded ? 'shrink' : 'expand'))
+  }
 }
 function rowFor(item: SessionInfo) {
   const name = title(item, state.lang)
@@ -771,8 +784,8 @@ function rowFor(item: SessionInfo) {
   return b
 }
 function sessionList(reveal = false) {
-  const list = el('sessionList')
-  const before = list.scrollTop
+  const container = el('sessionList')
+  const before = container.scrollTop
   const search = boardFilter.value.trim().toLowerCase()
   const found = state.sessions.filter((item) =>
     [
@@ -809,13 +822,25 @@ function sessionList(reveal = false) {
       for (const item of items) {
         const row = rowFor(item)
         if (row.dataset.id === selectedSession) row.classList.add('picked')
-        content.append(row)
+        const remove = node('button', 'delete-session', '×')
+        remove.dataset.id = item.id
+        remove.title = t('Eliminar sesión', 'Delete session') + ' · ' + title(item, state.lang)
+        remove.setAttribute('aria-label', remove.title)
+        remove.onclick = () => {
+          deleteTarget = item.id
+          current = 'delete'
+          query.value = ''
+          dialog.showModal()
+          list(true)
+          el('options').querySelector('button')?.focus()
+        }
+        content.append(node('div', 'session-row', row, remove))
       }
   }
   if (!found.length) content.append(node('p', 'muted', t('Sin coincidencias', 'No matching sessions')))
-  list.replaceChildren(content)
-  list.scrollTop = before
-  if (reveal) list.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+  container.replaceChildren(content)
+  container.scrollTop = before
+  if (reveal) container.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
 }
 boardFilter.oninput = () => {
   selectedSession = undefined
@@ -899,11 +924,6 @@ function navigation() {
     }),
   )
   el('sessionCount').textContent = String(state.sessions.length)
-  const expandLabel = boardOpen()
-    ? t('Contraer sesiones', 'Collapse sessions')
-    : t('Ampliar sesiones', 'Expand sessions')
-  el('boardToggle').title = expandLabel
-  el('boardToggle').setAttribute('aria-label', expandLabel)
   sessionList(selected !== 'tab-' + state.active)
   tabs.scrollLeft = previous
   const target = 'tab-' + state.active
@@ -930,6 +950,9 @@ function sidebar() {
   const key = JSON.stringify([
     state.active,
     state.lang,
+    state.model?.id,
+    state.effort,
+    state.model?.defaultEffort,
     state.model?.context,
     state.tokens,
     tasks,
@@ -946,10 +969,15 @@ function sidebar() {
     Array.from(info.querySelectorAll<HTMLElement>('.panel-list'), (list) => [list.id, list.scrollTop]),
   )
   const group = (id: string, title: string, count: string, items: Child[], more?: Child) => {
+    const toggle = node('button', 'expand-panel')
+    toggle.dataset.expand = id
+    toggle.dataset.name = title
+    toggle.setAttribute('aria-controls', id + 'List')
+    toggle.onclick = () => toggleBoard(infoPanel.dataset.section !== id, id)
     const section = node(
       'section',
       'group',
-      node('h2', 'flex', title, space(), span(id === 'context' ? 'accent' : 'muted', count)),
+      node('h2', 'flex', title, space(), toggle, span(id === 'context' ? 'accent' : 'muted', count)),
     )
     section.id = 'panel-' + id
     if (items.length) {
@@ -957,6 +985,10 @@ function sidebar() {
       list.id = id + 'List'
       list.setAttribute('aria-label', title)
       section.append(list)
+    } else {
+      const empty = node('p', 'panel-empty muted', t('Todavía no hay elementos.', 'No items yet.'))
+      empty.id = id + 'List'
+      section.append(empty)
     }
     if (more) section.append(more)
     return section
@@ -987,6 +1019,18 @@ function sidebar() {
           ' / ' +
           (state.model?.context ? short(state.model.context) : '—') +
           ' tokens',
+      ),
+      node(
+        'div',
+        'context-detail',
+        ...(state.model ? [identity(state.model), span('muted', '/effort ' + effortLabel(state))] : []),
+        span(
+          'muted',
+          state.tokens.toLocaleString(state.lang) +
+            ' / ' +
+            (state.model?.context.toLocaleString(state.lang) ?? '—') +
+            ' tokens',
+        ),
       ),
     ]),
     group(
@@ -1086,6 +1130,7 @@ function sidebar() {
         : undefined,
     ),
   )
+  updateToggles()
   info.scrollTop = offset
   for (const list of info.querySelectorAll<HTMLElement>('.panel-list')) {
     list.scrollTop = previous.get(list.id) ?? 0
@@ -1184,7 +1229,7 @@ function chooseProject(choice: ProjectChoice) {
 }
 function drawStartup() {
   const info = state.startup!
-  const language = startupText(state.lang)
+  const language = startupText(state.lang, state.mode)
   document.documentElement.lang = state.lang
   const ask = info.phase === 'ask'
   el('startVersion').textContent = 'v' + version
@@ -1205,6 +1250,7 @@ function drawStartup() {
   el('trustRoot').textContent = language.root + ' · ' + info.root
   el('trustDetail').textContent = language.detail
   el('trustScope').textContent = language.scope
+  el('trustScope').classList.toggle('danger', state.mode === 'bypass')
   for (const id of ['trustDetail', 'trustScope', 'startChoices']) el(id).hidden = !ask
   if (!ask) return
   const choices = language.choices.map(({ id, label, key }) => {
@@ -1249,7 +1295,10 @@ function draw() {
       button('connect', 'link', t('Conectar mi cuenta', 'Connect my account')),
     )
   for (const control of shell.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
-    control.setAttribute('aria-pressed', String(control.dataset.mode === state.mode))
+    control.setAttribute(
+      'aria-pressed',
+      String(control.dataset.mode === (state.mode === 'bypass' ? 'agent' : state.mode)),
+    )
     control.disabled = state.busy
   }
   el('agent').textContent = state.mode === 'plan' ? 'Plan' : agentLabel(state, state.agent)
@@ -1257,12 +1306,11 @@ function draw() {
     ...(state.model ? [icon(state.model.icon), state.model.id] : [t('Elegir modelo', 'Select model')]),
   )
   el('billing').textContent = accountLabel(state)
-  el('perms').textContent =
-    state.mode === 'ask'
-      ? t('Solo chat', 'Chat only')
-      : state.mode === 'plan'
-        ? t('Solo lectura', 'Read only')
-        : t('Pedir permiso', 'Ask first')
+  el('perms').textContent = approvalLabel(state)
+  el('perms').parentElement!.classList.toggle('danger', state.mode === 'bypass')
+  el('effort').textContent = '/effort ' + effortLabel(state) + ' ▾'
+  el<HTMLButtonElement>('effort').disabled = state.busy
+  el('effort').title = t('Esfuerzo del modelo', 'Model effort')
   input.disabled = state.busy || state.loading
   if (state.busy) input.placeholder = t('Esc para cancelar', 'Esc to cancel')
   transcript()
@@ -1273,7 +1321,8 @@ function draw() {
 
 async function sync(action?: TabAction) {
   try {
-    if (action && ['new', 'select', 'close', 'activate'].includes(action.type)) await saveDraft()
+    if (action && ['new', 'select', 'close', 'delete', 'activate'].includes(action.type))
+      await saveDraft()
     const data = await transport.snapshot(rev, state?.active ?? '', action)
     if (!data || data.revision < rev) return
     const upgrading = state && state.engine !== data.state.engine
@@ -1299,6 +1348,12 @@ async function sync(action?: TabAction) {
     }
     rev = data.revision
     state = localizedView(data.state)
+    if (action?.type === 'delete' && !state.sessions.some((item) => item.id === action.id)) {
+      offsets.delete(action.id)
+      for (const store of [foldedCode, rawViews, openActivities])
+        for (const key of store.keys()) if (key.startsWith(action.id + '/')) store.delete(key)
+      notify(t('Sesión eliminada', 'Session deleted'), true)
+    }
     files = data.files
     document.body.classList.toggle('no-motion', !data.motion)
     draw()
@@ -1317,10 +1372,10 @@ async function sync(action?: TabAction) {
   }
 }
 function choices() {
-  return filter(menu(state, current, files).choices, query.value)
+  return filter(menu(state, current, files, deleteTarget).choices, query.value)
 }
 function list(reset = false) {
-  const { title, hint, choices: all } = menu(state, current, files)
+  const { title, hint, choices: all } = menu(state, current, files, deleteTarget)
   drawAuth()
   el('pickerTitle').textContent = title
   const items = filter(all, query.value)
@@ -1352,6 +1407,7 @@ function list(reset = false) {
           ),
         )
       option.onclick = () => choose(item)
+      if (item.action?.type === 'delete') option.classList.add('confirm-delete')
       return option
     }),
   )
@@ -1401,7 +1457,7 @@ async function submit() {
     command(result)
     return
   }
-  if (result.type === 'mode') {
+  if (result.type === 'mode' || result.type === 'effort') {
     input.value = ''
     await saveDraft()
     await sync(result)
@@ -1419,7 +1475,7 @@ async function submit() {
 
 function command(key: string, file?: string) {
   if (!state) return
-  if (key === 'sessions') return toggleBoard(!boardOpen())
+  if (key === 'sessions') return toggleBoard(infoPanel.dataset.section !== 'sessions')
   if (isMenu(key)) {
     if (state.busy && !['sessions', 'commands', 'repos'].includes(key)) return
     current = key
@@ -1476,7 +1532,11 @@ function command(key: string, file?: string) {
       break
     }
     case 'panel':
-      if (boardOpen()) return toggleBoard(false)
+      if (boardOpen()) {
+        toggleBoard(false)
+        shell.classList.remove('show-side')
+        return
+      }
       shell.classList.toggle(small.matches ? 'show-side' : 'hide-side')
       el('toggle').setAttribute('aria-expanded', String(el('info').getBoundingClientRect().width > 0))
       break
@@ -1510,7 +1570,7 @@ dialog.onclose = () => {
     manualLink.value = ''
     manual.open = false
     if (state.auth || state.authBusy || authPending) void sync({ type: 'cancelAuth' })
-    if (boardOpen()) boardFilter.focus()
+    if (infoPanel.dataset.section === 'sessions') boardFilter.focus()
     else input.focus()
   }
 }
@@ -1531,7 +1591,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (!dialog.open && boardOpen() && key === 'Escape') {
     e.preventDefault()
-    toggleBoard(false)
+    toggleBoard(false, infoPanel.dataset.section)
     return
   }
   if (e.target === boardFilter && !e.ctrlKey && !e.altKey) return
@@ -1551,13 +1611,14 @@ document.addEventListener('keydown', (e) => {
       return
     }
     if (key === 'ArrowDown' || key === 'ArrowUp') {
-      query.focus({ preventScroll: true })
+      if (!query.hidden) query.focus({ preventScroll: true })
       const n = choices().length || 1
       index = (index + n + (key === 'ArrowDown' ? 1 : -1)) % n
       const options = el('options')
       options.querySelector('.active')?.classList.remove('active')
       const row = options.children[index]
       row?.classList.add('active')
+      if (current === 'delete') (row as HTMLButtonElement)?.focus()
       row?.scrollIntoView({ block: 'nearest' })
     } else if (key === 'Enter' && !(e.target instanceof HTMLButtonElement)) choose(choices()[index])
     else return

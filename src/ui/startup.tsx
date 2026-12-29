@@ -2,18 +2,16 @@ import { For, Show, createSignal } from 'solid-js'
 import { onAnimationTick, useKeyboard, useTerminalDimensions } from '@opentui/solid'
 import { version } from '../../package.json'
 import type { Client } from '../core/application'
-import { startupKey, startupText, type Startup, type ProjectChoice } from '../core/startup'
+import { startupKey, startupText, steam, type Startup, type ProjectChoice } from '../core/startup'
 import { dottedBrand } from './icons'
 import { dark } from './terminal'
-
-const steam = ['    ·  ', '  ·  1 ', '  0    ', ' ·  1  ', '   ·  0', '  1  · ']
 
 export function StartScreen(props: { app: Client; info: Startup; motion: boolean; exit: () => void }) {
   const size = useTerminalDimensions()
   const [index, select] = createSignal(props.info.preferTrust ? 0 : 1)
   const [frame, tick] = createSignal(0)
   const state = props.app.state
-  const text = startupText(state.lang)
+  const text = startupText(state.lang, state.mode)
   const ask = () => props.info.phase === 'ask'
   const roomy = () => size().height >= 34
   const logoRows = () =>
@@ -94,8 +92,8 @@ export function StartScreen(props: { app: Client; info: Startup; motion: boolean
               )}
             </For>
           </box>
-          <Show when={size().height >= 18}>
-            <text fg={dark.dim} wrapMode="word">
+          <Show when={size().height >= 18 || state.mode === 'bypass'}>
+            <text fg={state.mode === 'bypass' ? dark.minus : dark.dim} wrapMode="word">
               {text.scope}
             </text>
           </Show>

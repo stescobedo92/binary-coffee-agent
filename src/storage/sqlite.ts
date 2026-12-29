@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { Layout, SavedSession, WorkspaceStore } from '../core/snapshot'
@@ -25,6 +25,7 @@ const task = z.object({
 const file = z.object({ file: label, patch: label, additions: z.number(), deletions: z.number() })
 const turn = z.object({
   prompt: label,
+  effort: label.optional(),
   mode: z.enum(['ask', 'plan', 'agent']).optional(),
   agent: label,
   model,
@@ -41,6 +42,7 @@ const conversation = z.object({
   updatedAt: z.number().int().nonnegative().optional(),
   reference: label.optional(),
   model: model.optional(),
+  effort: label.optional(),
   agent: z.object({ id: label, name: label, description: label }).optional(),
   mode: z.enum(['ask', 'plan', 'agent']),
   tokens: z.number().nonnegative(),
@@ -61,6 +63,37 @@ const layout = z.object({
   lang: z.enum(['es', 'en']),
   langChosen: z.boolean().optional(),
 })
+
+// Help is non-interactive. Read only the last selection, without creating a
+// database, opening a provider, loading project settings or reading secrets.
+export function lastSelection(root: string, engine: string, home = appHome()) {
+  const file = join(home, 'workspaces.sqlite')
+  if (!existsSync(file)) return
+  try {
+    using db = new Database(file, { readonly: true })
+    const row = db
+      .query(
+        `SELECT json_extract(c.data, '$.model.id') AS model,
+        json_extract(c.data, '$.model.label') AS provider,
+        COALESCE(json_extract(c.data, '$.effort'),json_extract(c.data, '$.model.defaultEffort')) AS effort,
+        json_extract(c.data, '$.agent.name') AS agent
+      FROM projects p JOIN conversations c ON c.scope=p.scope
+        AND c.id=json_extract(p.layout, '$.active') WHERE p.scope=?`,
+      )
+      .get(JSON.stringify([projectKey(root), engine]))
+    return z
+      .object({
+        model: label.nullish(),
+        provider: label.nullish(),
+        effort: label.nullish(),
+        agent: label.nullish(),
+      })
+      .parse(row)
+  } catch {
+    // A missing, locked or incompatible profile must never prevent --help.
+    return
+  }
+}
 
 // The navigation order and updated conversations commit together. A tab switch
 // never rewrites the histories of all the other tabs.
@@ -115,7 +148,7 @@ export class ProjectStore implements WorkspaceStore {
       return { ...saved, sessions }
     })()
   }
-  save(state: Layout, changed: SavedSession[]) {
+  save(state: Layout, changed: SavedSession[], removed?: string) {
     const db = this.db
     const data = changed.map((item) => [Number(item.id), JSON.stringify(item)] as const)
     const header = JSON.stringify(state)
@@ -135,6 +168,8 @@ export class ProjectStore implements WorkspaceStore {
         'INSERT INTO conversations(scope,id,data) VALUES (?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data',
       )
       for (const [key, json] of data) put.run(this.scope, key, json)
+      if (removed !== undefined)
+        db.query('DELETE FROM conversations WHERE scope=? AND id=?').run(this.scope, Number(removed))
     })()
     this.revision++
   }

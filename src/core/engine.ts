@@ -1,6 +1,19 @@
 export type Mode = 'ask' | 'plan' | 'agent'
+// Approval preferences only live for the current process. The engine and
+// persisted history still use the same three execution modes.
+export type RunMode = Mode | 'auto' | 'bypass'
+export const executionMode = (mode: RunMode): Mode =>
+  mode === 'auto' || mode === 'bypass' ? 'agent' : mode
 export type Language = 'es' | 'en'
-export type Model = { id: string; provider: string; label: string; context: number; icon: string }
+export type Model = {
+  id: string
+  provider: string
+  label: string
+  context: number
+  icon: string
+  efforts?: string[]
+  defaultEffort?: string
+}
 export type Agent = { id: string; name: string; description: string }
 export type Skill = { id: string; name: string; description: string }
 export type Service = { name: string; status: string }
@@ -33,6 +46,7 @@ export type Permission = {
   details: string
   files?: Change[]
   taskID?: string
+  autoEligible?: boolean
 }
 export type Task = {
   id: string
@@ -62,6 +76,8 @@ export type Question = {
 export type Answer = { choices: number[]; text?: string }
 export type Prompt = {
   text: string
+  auto?: boolean
+  effort?: string
   mode: Mode
   agent: Agent
   model: Model
@@ -101,6 +117,7 @@ export interface Engine {
   answer?(id: string, answers?: Answer[]): Promise<void>
   cancel(): Promise<void>
   reset(): Promise<void>
+  remove?(reference: string): Promise<void>
   close(): Promise<void>
 }
 

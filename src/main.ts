@@ -12,33 +12,7 @@ import { Workspace } from './core/workspace'
 import { OpenCodeEngine } from './engines/opencode'
 import { githubReviews } from './engines/github'
 import { DemoEngine, demoModel, demoFiles, seedDemo } from './engines/demo'
-
-const help = `Binary Coffee CLI · bncf 0.1.0
-
-  bncf [--cwd DIR] [--model provider/id] [--lang es|en]
-  bncf login [provider [method]]
-  bncf login chatgpt
-  bncf login context7
-  bncf --demo [--web]
-
-  --terminal        Fill the current terminal tab (default)
-  --inline          Require an existing terminal
-  --fullscreen      Separate full-screen application window
-  --web             Local UI on 127.0.0.1
-  --native          Text-only OpenTUI (F2 in graphical terminals)
-  --demo            Offline demo with simulated edits
-  --lang en|es      Language of the interface and replies (default en)
-  --mode agent|chat|plan   Set the mode of the active session
-  --trust-project   Preselect trust at the startup prompt for this run
-  --no-motion       Disable animations
-  --version         Print version
-
-  Folder trust is requested on every launch. Only trusted projects load
-  project OpenCode settings and MCP servers. Use R to skip them or Esc to quit.
-
-  Ctrl N   New session    Tab   Next tab    Ctrl W   Close tab
-  Ctrl P   Commands    Shift Tab   Mode    Ctrl L   EN/ES
-  Esc      Cancel      Ctrl C      Exit`
+import { version } from '../package.json'
 
 // The renderer owns the interactive window. Wait for it to close or fall back
 // to the terminal when no browser can be started.
@@ -74,6 +48,8 @@ async function run() {
       lang: { type: 'string' },
       model: { type: 'string' },
       mode: { type: 'string' },
+      auto: { type: 'boolean' },
+      'dangerously-skip-permissions': { type: 'boolean' },
       demo: { type: 'boolean' },
       web: { type: 'boolean' },
       native: { type: 'boolean' },
@@ -85,13 +61,24 @@ async function run() {
       'no-motion': { type: 'boolean' },
     },
   })
-  if (v.help) return console.log(help)
-  if (v.version) return console.log('bncf 0.1.0')
+  if (v.version) return console.log('bncf ' + version)
   if (v.lang && v.lang !== 'es' && v.lang !== 'en') throw Error('--lang es|en')
-  if (v.mode !== undefined && !['agent', 'plan', 'chat'].includes(v.mode))
-    throw Error('--mode agent|chat|plan')
+  if (v.mode !== undefined && !['agent', 'plan', 'chat', 'auto'].includes(v.mode))
+    throw Error('--mode agent|chat|plan|auto')
+  const auto = v.auto || v.mode === 'auto'
+  const bypass = v['dangerously-skip-permissions']
+  if ((bypass && auto) || ((bypass || v.auto) && (v.mode === 'plan' || v.mode === 'chat')))
+    throw Error(
+      'Conflicting options. Choose --mode chat|plan, --auto or --dangerously-skip-permissions.',
+    )
+  const launchMode = bypass ? 'bypass' : auto ? 'auto' : 'agent'
   const lang: Language = v.lang === 'es' ? 'es' : 'en'
   const directory = resolve(process.env.BNCF_WORKDIR ?? process.cwd(), v.cwd ?? '.')
+  const motion = !v['no-motion'] && !process.env.NO_MOTION
+  if (v.help) {
+    const { showHelp } = await import('./ui/help')
+    return showHelp(directory, lang, motion, !!v.demo)
+  }
   if (!statSync(directory).isDirectory()) throw Error('--cwd DIR')
   const personalMcp = process.env.BNCF_HOME
     ? undefined
@@ -103,12 +90,12 @@ async function run() {
     const { login } = await import('./engines/login')
     return login(directory, lang, positionals[1], positionals[2])
   }
-  if (positionals.length) throw Error(help)
+  if (positionals.length) throw Error('bncf --help')
   const folder = realpathSync.native(directory)
   const root = projectRoot(folder)
   const files: string[] = []
   const options = { directory: folder, personalMcp, trustProject: false }
-  const initialMode = v.mode === 'chat' ? 'ask' : v.mode
+  const initialMode = v.mode === 'chat' ? 'ask' : v.mode === 'plan' ? 'plan' : undefined
   function prepare(workspaceApp: Workspace, demo: boolean) {
     files.splice(
       0,
@@ -134,6 +121,7 @@ async function run() {
       v.model ?? (demo ? demoModel : undefined),
       new ProjectStore(root, engine.name),
       demo ? undefined : githubReviews(root),
+      launchMode,
     )
   }
   const initial = create(!!v.demo)
@@ -167,7 +155,6 @@ async function run() {
       },
     },
   )
-  const motion = !v['no-motion'] && !process.env.NO_MOTION
   if (v.web) {
     const { serve } = await import('./web/server')
     const server = await serve(app, files, motion)

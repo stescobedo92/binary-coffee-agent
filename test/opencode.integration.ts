@@ -27,6 +27,7 @@ for (const k of [
 delete process.env.BNCF_TEST_KEY
 let keyObserved = false
 let priorContextSeen = false
+let selectedEffort: string | null = null
 const requests: string[] = []
 const target = join(dir, 'hello.txt')
 await Bun.write(target, 'one\n')
@@ -57,6 +58,7 @@ const server = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
   async fetch(req) {
+    selectedEffort = req.headers.get('x-coffee-effort')
     const { model, tools, messages } = (await req.json()) as {
       model: string
       tools?: { function?: { name?: string } }[]
@@ -194,7 +196,11 @@ const engineOptions = {
           env: ['BNCF_TEST_KEY'],
           package: '@opencode/ai/providers/openai-compatible',
           settings: { baseURL: server.url.href + 'v1' },
-          models: { bean: { name: 'Bean' }, coffee: { name: 'Coffee' }, 'grok-test': { name: 'Grok' } },
+          models: {
+            bean: { name: 'Bean', variants: [{ id: 'high', headers: { 'x-coffee-effort': 'high' } }] },
+            coffee: { name: 'Coffee' },
+            'grok-test': { name: 'Grok' },
+          },
         },
       },
     },
@@ -258,8 +264,13 @@ try {
   assert(!JSON.stringify(app.state.services).includes('CostaRica'))
   for (const name of ['bean', 'coffee']) {
     await app.dispatch({ type: 'model', value: 'localtest/' + name })
+    if (name === 'bean') {
+      assert.ok(app.state.model?.efforts?.includes('high'))
+      await app.dispatch({ type: 'effort', value: 'high' })
+    }
     await app.dispatch({ type: 'send', text: 'Hola' })
     await until(() => !app.state.busy)
+    assert.equal(selectedEffort, name === 'bean' ? 'high' : null)
     assert.equal(app.state.history.at(-1)?.text, 'Hola café')
     assert(requests.includes(name))
   }
@@ -375,6 +386,71 @@ try {
   assert.match(editTurn.changes?.[0]?.patch ?? '', /-one\n\+two/)
   console.log('OK · edit stays on its originating turn after a follow-up')
   await Bun.write(target, 'one\n')
+  await app.dispatch({ type: 'mode', value: 'auto' })
+  nextTool = { name: 'todowrite', args: { todos: [todo] } }
+  await app.dispatch({ type: 'send', text: 'Update the task' })
+  await until(() => !app.state.busy || !!app.state.permissions.length)
+  assert.equal(app.state.permissions.length, 0, 'Auto task update')
+  assert.equal(app.state.history.at(-1)?.tasks[0]?.status, 'done')
+  nextTool = { name: 'read', args: { path: target } }
+  await app.dispatch({ type: 'send', text: 'Read the file' })
+  await until(() => !app.state.busy || !!app.state.permissions.length)
+  assert.equal(app.state.permissions.length, 0, 'Auto read')
+  assert.equal(app.state.history.at(-1)?.tasks[0]?.status, 'done')
+  edit = true
+  await app.dispatch({ type: 'send', text: 'Auto local edit' })
+  await until(() => !app.state.busy || !!app.state.permissions.length)
+  assert.equal(app.state.permissions.length, 0, 'Auto local edit')
+  assert.equal(await Bun.file(target).text(), 'two\n')
+  assert.match(app.state.history.at(-1)?.changes?.[0]?.patch ?? '', /-one\n\+two/)
+  brew = true
+  await app.dispatch({ type: 'send', text: 'Brew a coffee' })
+  await until(() => !app.state.busy || !!app.state.permissions.length)
+  assert.ok(app.state.permissions[0], 'Auto asks for MCP')
+  await app.dispatch({ type: 'reply', id: app.state.permissions[0]!.id, allow: false })
+  await until(() => !app.state.busy)
+  await Bun.write(target, 'one\n')
+  const bypass = new Session(
+    engine.fork(),
+    { workspace: dir, branch: '' },
+    'en',
+    'localtest/bean',
+    undefined,
+    'bypass',
+  )
+  let removedReference: string
+  try {
+    await bypass.start()
+    brewResult = false
+    brew = true
+    await bypass.dispatch({ type: 'send', text: 'Brew a coffee' })
+    await until(() => !bypass.state.busy || !!bypass.state.permissions.length)
+    assert.equal(bypass.state.permissions.length, 0)
+    assert.ok(brewResult)
+    nextTool = questionTool
+    await bypass.dispatch({ type: 'send', text: 'Choose a coffee' })
+    await until(() => !!bypass.state.questions.length || !bypass.state.busy)
+    assert.ok(bypass.state.questions[0], 'A question still needs a human answer')
+    await bypass.dispatch({
+      type: 'answer',
+      id: bypass.state.questions[0].id,
+      answers: [{ choices: [1] }],
+    })
+    await until(() => !bypass.state.busy)
+    removedReference = bypass.snapshot('2', false).reference!
+    await bypass.remove()
+  } finally {
+    await bypass.close()
+  }
+  const deleted = engine.fork()
+  try {
+    await assert.rejects(deleted.open(() => {}, removedReference))
+  } finally {
+    await deleted.close()
+  }
+  console.log(
+    'OK · variant reaches provider · Auto reads/edits/todos · MCP asks · bypass leaves questions · SDK deletion',
+  )
   for (const mode of ['ask', 'plan']) {
     await app.dispatch({ type: 'mode', value: mode })
     edit = true
