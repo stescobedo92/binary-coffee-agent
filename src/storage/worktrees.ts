@@ -62,12 +62,18 @@ export function linkedTrees(root: string, directory: string, trusted: () => bool
     trusted,
     location,
     validate,
-    async create() {
+    async head() {
+      if (!trusted()) throw Error('Git · trusted project required')
+      return execute(root, 'rev-parse', '--verify', 'HEAD^{commit}')
+    },
+    async create(commit = 'HEAD') {
+      if (commit !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))
+        throw Error('Invalid commit')
       if (!trusted()) throw Error('Git · trusted project required')
       const id = randomUUID().replaceAll('-', '').slice(0, 12)
       if (projectKey(resolve(await execute(root, 'rev-parse', '--show-toplevel'))) !== projectKey(root))
         throw Error('Git · repository required')
-      await execute(root, 'worktree', 'add', '-b', 'bncf/' + id, tree(id), 'HEAD')
+      await execute(root, 'worktree', 'add', '-b', 'bncf/' + id, tree(id), commit)
       await validate(id)
       return id
     },

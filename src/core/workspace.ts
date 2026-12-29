@@ -8,6 +8,7 @@ import {
   type ProjectLocation,
 } from './engine'
 import type { WorkspaceStore } from './snapshot'
+import { workerResult, revision, evidenceSet, suggestions, type LabAction } from './lab'
 import { expandWorkflow, type ProjectAction, type ProjectOptions, type JobState } from './project-tools'
 import type { Worktrees } from './worktrees'
 import { assignmentPrompt, reviewPrompt, roleLabel, type Assignment } from './team'
@@ -150,19 +151,21 @@ export class Workspace {
   // Only compute the breakdown when the usage panel requests it, never for a streamed token.
   usage() {
     return Array.from(this.entries.values()).flatMap(({ id, session }) =>
-      session.state.history.map((turn) => ({
-        session: id,
-        model: keyOf(turn.model),
-        input: turn.usage?.input,
-        cached: turn.usage?.cached,
-        output: turn.outputTokens ?? 0,
-        usd: turn.usage?.usd,
-        ms:
-          turn.elapsedMs ??
-          (session.state.busy && session.state.history.at(-1) === turn && session.state.startedAt
-            ? Date.now() - session.state.startedAt
-            : 0),
-      })),
+      session.state.history
+        .filter((t) => !t.inherited)
+        .map((turn) => ({
+          session: id,
+          model: keyOf(turn.model),
+          input: turn.usage?.input,
+          cached: turn.usage?.cached,
+          output: turn.outputTokens ?? 0,
+          usd: turn.usage?.usd,
+          ms:
+            turn.elapsedMs ??
+            (session.state.busy && session.state.history.at(-1) === turn && session.state.startedAt
+              ? Date.now() - session.state.startedAt
+              : 0),
+        })),
     )
   }
   get state(): ViewState {
@@ -321,6 +324,227 @@ export class Workspace {
     return this.add(next, undefined, false, tree, assignment)
   }
 
+  private dashboard(view = 'workers') {
+    const entries = [...this.entries.values()]
+    const s = this.current.state
+    return {
+      version: view === 'replay' ? revision(s.history) : '',
+      cards: this.options!.cards ?? [],
+      proposals:
+        view === 'memory'
+          ? suggestions(
+              entries
+                .filter((e) => e.assignment?.role !== 'candidate')
+                .flatMap((e) => e.session.state.history),
+              this.options!.memory.map((m) => m.text),
+            )
+          : [],
+      workers:
+        view !== 'workers'
+          ? []
+          : entries.flatMap((e) =>
+              e.assignment && ['card', 'candidate'].includes(e.assignment.role)
+                ? [workerResult(e.id, e.assignment, e.session.state)]
+                : [],
+            ),
+      evaluation:
+        view === 'evaluate' ? evidenceSet(s, this.entries.get(this.active)?.assignment) : undefined,
+    }
+  }
+
+  // Only the trusted local studio can create workers or sign off on evidence.
+  async lab(a: LabAction, source: string) {
+    if (
+      this.closed ||
+      !this.trees?.trusted() ||
+      source !== this.active ||
+      !this.options ||
+      !this.store?.configure
+    )
+      throw Error('Unavailable')
+    const s = this.current.state
+    if (a.action === 'dashboard') return this.dashboard(a.view)
+    if (a.action === 'specialist') {
+      if (!a.confirmed || !s.model || !s.agent || this.current.locked || this.saveError)
+        throw Error('Unavailable')
+      const id = this.newSession()
+      const session = this.entries.get(id)!.session
+      session.state.mode = 'ask'
+      await this.focus(id)
+      if (
+        this.active !== id ||
+        this.closed ||
+        session.locked ||
+        session.state.mode !== 'ask' ||
+        session.state.history.length ||
+        this.saveError ||
+        !this.trees.trusted()
+      )
+        return
+      await session.dispatch({ type: 'send', text: a.prompt })
+      return
+    }
+    if (a.action === 'branch') {
+      const turn = s.history[a.turn]
+      if (!turn || a.revision !== revision(s.history) || this.current.locked)
+        throw Error('Stale message')
+      if (a.point) {
+        const { offset, notes } = a.point
+        const note = turn.interventions?.[notes]
+        if (
+          offset > turn.text.length ||
+          notes > (turn.interventions?.length ?? 0) ||
+          (a.side === 'user' && (!note || (note.offset ?? turn.text.length) !== offset))
+        )
+          throw Error('Invalid branch point')
+      }
+      const id = this.newSession(undefined, s, {
+        group: crypto.randomUUID(),
+        role: 'branch',
+        goal: '#' + source + ' · ' + turn.prompt.slice(0, 55),
+      })
+      const branch = this.entries.get(id)!.session
+      branch.state.mode = s.mode === 'ask' ? 'ask' : 'agent'
+      branch.branchFrom(s, a.turn, a.side, a.point)
+      await this.focus(id)
+      return
+    }
+    if (a.action === 'evaluate') {
+      const proof = evidenceSet(s, this.entries.get(source)?.assignment)
+      if (
+        !proof ||
+        proof.blocked ||
+        this.current.locked ||
+        proof.version !== a.revision ||
+        !a.decisions.length ||
+        !a.decisions.every(
+          (d) => d.requirement.trim() && proof.proofs.some((p) => p.key === d.evidence),
+        ) ||
+        !proof.requirements.every((r, i) => a.decisions[i]?.requirement === r)
+      )
+        throw Error('Incomplete review')
+      const last = s.history.at(-1)!
+      const previous = last.evaluation
+      last.evaluation = { version: proof.version, decisions: a.decisions }
+      this.changed(source)
+      this.flush()
+      if (this.saveError) last.evaluation = previous
+      this.publish()
+      if (this.saveError) throw Error(this.saveError)
+      return this.dashboard('evaluate')
+    }
+    const owner = this.entries.get(source)!
+    if (a.action === 'card' && a.op !== 'run') {
+      let cards = this.options.cards ?? []
+      if (a.op === 'add') {
+        if (!s.agents.some((agent) => agent.id === a.agent)) throw Error('Invalid agent')
+        cards = [...cards, { id: crypto.randomUUID(), goal: a.goal, agent: a.agent }]
+      } else {
+        if (
+          [...this.entries.values()].some(
+            (e) => e.assignment?.group === a.id && (a.op !== 'remove' || e.session.locked),
+          )
+        )
+          throw Error('Worker active')
+        cards =
+          a.op === 'remove'
+            ? cards.filter((c) => c.id !== a.id)
+            : cards.map((c) => (c.id === a.id ? { ...c, blocked: a.op === 'block' } : c))
+      }
+      this.options = this.store.configure({ ...this.options, cards })
+      this.publish()
+      return this.dashboard()
+    }
+    if (this.creatingTree || owner.session.locked || !s.model || !s.agent || this.saveError)
+      throw Error('Busy')
+    const compare = a.action === 'compare'
+    const card = !compare && a.op === 'run' ? this.options.cards?.find((c) => c.id === a.id) : undefined
+    if (
+      !compare &&
+      (!card || card.blocked || [...this.entries.values()].some((e) => e.assignment?.group === card.id))
+    )
+      throw Error('Unavailable card')
+    const goal = compare ? a.goal : card!.goal
+    const group = card?.id ?? crypto.randomUUID()
+    const keys = compare ? a.models : [keyOf(s.model)]
+    const agent = card?.agent ?? s.agent.id
+    const pref = { ...s }
+    const root = !!this.location.branch
+    if (
+      compare &&
+      (!root || !this.trees.head || !a.confirmed || new Set(keys).size !== 2 || keys.length !== 2)
+    )
+      throw Error('Two models required')
+    const maxRate = this.options.routing?.maxRate
+    if (
+      keys.some(
+        (k) =>
+          !s.models.some(
+            (m) =>
+              keyOf(m) === k &&
+              (!compare || maxRate === undefined || (m.maxRate ?? Infinity) <= maxRate),
+          ),
+      ) ||
+      !s.agents.some((item) => item.id === agent)
+    )
+      throw Error('Catalog changed')
+    this.creatingTree = true
+    this.publish()
+    try {
+      const base = root ? await this.trees.head?.() : undefined
+      const workers: Entry[] = []
+      for (const key of keys) {
+        const tree = root ? await this.trees.create(base) : undefined
+        if (this.closed) return
+        const id = this.newSession(
+          tree,
+          {
+            ...pref,
+            model: pref.models.find((m) => keyOf(m) === key),
+            agent: pref.agents.find((item) => item.id === agent),
+            effort: undefined,
+          },
+          { role: compare ? 'candidate' : 'card', group, goal },
+        )
+        const entry = this.entries.get(id)!
+        entry.session.state.mode = pref.mode === 'auto' ? 'auto' : 'agent'
+        entry.session.state.verification = 'tests'
+        entry.session.comparing = compare
+        workers.push(entry)
+        this.open.push(id)
+        this.layoutChanged = true
+      }
+      this.flush()
+      if (this.saveError) throw Error('Save failed')
+      this.publish()
+      await Promise.all(workers.map((entry) => this.startEntry(entry)))
+      if (
+        this.closed ||
+        !this.trees.trusted() ||
+        (card && !this.options.cards?.some((c) => c.id === card.id && !c.blocked)) ||
+        workers.some((w, i) => {
+          const st = w.session.state
+          return (
+            !this.entries.has(w.id) ||
+            st.error ||
+            !st.model ||
+            st.agent?.id !== agent ||
+            keyOf(st.model) !== keys[i] ||
+            w.session.locked ||
+            st.history.length ||
+            st.mode !== (pref.mode === 'auto' ? 'auto' : 'agent')
+          )
+        })
+      )
+        throw Error('Worker unavailable')
+      await Promise.all(workers.map((w) => w.session.dispatch({ type: 'send', text: goal })))
+      return this.dashboard()
+    } finally {
+      this.creatingTree = false
+      this.flush()
+      this.publish()
+    }
+  }
   private async startTeam(raw: string, source: string) {
     const owner = this.current
     const state = owner.state
@@ -641,6 +865,7 @@ export class Workspace {
       if (action.type === 'configure') {
         const next = action.options
         // Permission rules can only be added from an active engine request.
+        if (JSON.stringify(next.cards) !== JSON.stringify(this.options.cards)) throw Error('Use /kanban')
         if (JSON.stringify(next.rules) !== JSON.stringify(this.options.rules)) throw Error('Use /rules')
         if (
           next.workflows.some(

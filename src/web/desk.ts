@@ -17,6 +17,9 @@ import {
   type PullDraft,
 } from './studio-panels'
 import { shellPanel } from './shell-panel'
+import { agentPanel, evaluatePanel } from './agent-panels'
+import { diagnosticsPanel, sandboxPanel, mobilePanel } from './lab-tools'
+import { replayPanel } from './replay'
 import type { StudioTransport, StudioResult } from '../storage/studio'
 
 import { type Translate, element, button, hint, field, row, card, confirmButton } from './desk-dom'
@@ -156,6 +159,17 @@ export function projectDesk(
         )
       return res
     }
+    if (key === 'compare' || key === 'kanban')
+      return agentPanel(body, key, state, t, studio, (id) => {
+        close()
+        void sync({ type: 'select', id })
+      })
+    if (key === 'replay') return void replayPanel(body, s, t, studio)
+    if (key === 'evaluate') return void evaluatePanel(body, t, studio, draft)
+    if (key === 'architect' || key === 'maintenance')
+      return void diagnosticsPanel(body, key === 'maintenance', t, studio, draft)
+    if (key === 'sandbox') return void sandboxPanel(body, t, studio)
+    if (key === 'mobile') return void mobilePanel(body, t, studio)
     if (key === 'explorer' || key === 'editor' || key === 'impact')
       return filePanel(body, key, t, studio, draft, session.files, open)
     if (key === 'visual')
@@ -218,6 +232,28 @@ export function projectDesk(
           ),
         ),
       )
+      void studio({ action: 'lab', request: { action: 'dashboard', view: 'memory' } }).then((r) => {
+        for (const proposal of r?.lab?.proposals ?? []) {
+          body.append(
+            card(
+              row(
+                element('strong', 'lab-tag', t('Sugerencia', 'Suggestion') + ' · ×' + proposal.count),
+                button(
+                  t('Revisar', 'Review'),
+                  () => {
+                    index = -1
+                    select('preferences')
+                    note.value = proposal.text
+                    note.focus()
+                  },
+                  'selected',
+                ),
+              ),
+              element('p', 'desk-text', proposal.text),
+            ),
+          )
+        }
+      })
       opts.memory.forEach((m, i) =>
         body.append(
           card(
@@ -616,6 +652,8 @@ export function projectDesk(
     }
   }
   dialog.onclose = () => {
+    // The browser queues close. A new command can reopen the same dialog first.
+    if (dialog.open) return
     update = undefined
     content.replaceChildren()
     if (!document.activeElement?.closest('.shell-panel')) restore()

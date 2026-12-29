@@ -1,6 +1,12 @@
 import { z } from 'zod'
 import { safeText, validID } from '../core/engine'
-import { categories, builtin, continuityMenus, type ProjectOptions } from '../core/project-tools'
+import {
+  categories,
+  builtin,
+  continuityMenus,
+  labPanels,
+  type ProjectOptions,
+} from '../core/project-tools'
 
 const note = z
   .string()
@@ -11,6 +17,10 @@ const model = z.string().min(1).max(512).refine(validID)
 const uuid = z.uuid()
 const stored = z.strictObject({
   revision: z.int().nonnegative(),
+  cards: z
+    .array(z.strictObject({ id: uuid, goal: note, agent: model, blocked: z.boolean().optional() }))
+    .max(60)
+    .optional(),
   rules: z
     .array(
       z.strictObject({
@@ -28,7 +38,9 @@ const stored = z.strictObject({
         name: z
           .string()
           .regex(/^[a-z][a-z0-9-]{0,31}$/)
-          .refine((n) => !builtin.includes(n) || continuityMenus.some((name) => n === name)),
+          .refine(
+            (n) => !builtin.includes(n) || [...continuityMenus, ...labPanels].some((name) => n === name),
+          ),
         prompt: note,
       }),
     )

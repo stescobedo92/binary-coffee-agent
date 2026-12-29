@@ -20,6 +20,7 @@ const model = z
   .object({ id: label, provider: label, label, context: z.number().nonnegative(), icon: label })
   .refine((m) => validID(m.id) && validID(m.provider))
 const task = z.object({
+  program: label.optional(),
   localCheck: z.literal(true).optional(),
   id: label,
   name: label,
@@ -45,6 +46,13 @@ const images = z
   .max(imageLimit)
   .optional()
 const turn = z.object({
+  inherited: z.boolean().optional(),
+  evaluation: z
+    .object({
+      version: label,
+      decisions: z.array(z.object({ requirement: label, evidence: label })).max(40),
+    })
+    .optional(),
   interventions: z
     .array(
       z.object({
@@ -105,7 +113,11 @@ const turn = z.object({
 const conversation = z.object({
   id,
   assignment: z
-    .object({ group: z.uuid(), role: z.enum(['implementation', 'tests', 'review']), goal: label })
+    .object({
+      group: z.uuid(),
+      role: z.enum(['implementation', 'tests', 'review', 'candidate', 'card', 'branch']),
+      goal: label,
+    })
     .optional(),
   tree: z
     .string()

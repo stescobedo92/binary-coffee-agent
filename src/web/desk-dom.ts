@@ -33,7 +33,14 @@ export function confirmButton(label: string, approve: string, cancel: string, fn
     label,
     () => {
       const decision = row(
-        button(approve, fn, 'primary'),
+        button(
+          approve,
+          () => {
+            decision.replaceWith(trigger)
+            fn()
+          },
+          'primary',
+        ),
         button(cancel, () => decision.replaceWith(trigger)),
       )
       trigger.replaceWith(decision)

@@ -102,11 +102,12 @@ export async function notificationsPanel(body: HTMLElement, t: Translate, send: 
   const selected = new Set(result.enabled)
   const fields = card()
   const status = hint('')
-  for (const key of ['complete', 'failed', 'approval'] as const) {
+  for (const key of ['complete', 'failed', 'approval', 'maintenance'] as const) {
     const label = {
       complete: t('Tarea completada', 'Task finished'),
       failed: t('Prueba fallida', 'Test failed'),
       approval: t('Permiso pendiente', 'Approval requested'),
+      maintenance: t('Nuevos hallazgos de mantenimiento', 'New maintenance findings'),
     }[key]
     const toggle = button(
       '',

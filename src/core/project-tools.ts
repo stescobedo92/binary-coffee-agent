@@ -1,7 +1,18 @@
 import { keyOf, safeText, type Model } from './engine'
 import type { Rule } from './continuity'
 
+export const labPanels = [
+  'compare',
+  'architect',
+  'maintenance',
+  'kanban',
+  'evaluate',
+  'replay',
+  'sandbox',
+  'mobile',
+] as const
 export const studioPanels = [
+  ...labPanels,
   'explorer',
   'editor',
   'issues',
@@ -28,6 +39,7 @@ export const isPanel = (name: string): name is Panel => panels.some((key) => key
 export const categories = ['architecture', 'conventions', 'decisions', 'preferences'] as const
 export interface ProjectOptions {
   revision: number
+  cards?: import('./lab').BoardCard[]
   rules?: Rule[]
   memory: { kind: (typeof categories)[number]; text: string }[]
   workflows: { name: string; prompt: string }[]

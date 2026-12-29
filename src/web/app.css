@@ -3557,3 +3557,165 @@ footer > [data-action='new'],
   z-index: 2;
   pointer-events: none;
 }
+
+#desk[data-tool='kanban'] {
+  width: min(1260px, 96vw);
+}
+.lab-pair,
+.lab-metrics,
+.lab-board,
+.lab-hub,
+.lab-replay {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.lab-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+}
+.lab-metrics .desk-card {
+  gap: 3px;
+}
+.lab-number {
+  font-size: 1.45rem;
+  color: var(--hi);
+}
+.lab-tag {
+  color: var(--plus);
+  font-size: 13px;
+}
+.lab-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--link);
+  min-width: 0;
+}
+.lab-select {
+  font: inherit;
+  background: var(--panel);
+  color: var(--txt);
+  padding: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  flex: 1;
+}
+.lab-select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.lab-board {
+  grid-template-columns: repeat(5, minmax(165px, 1fr));
+  gap: 8px;
+  overflow: auto;
+  min-height: 230px;
+  padding-bottom: 12px;
+}
+.lab-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 2px solid var(--rule);
+  padding-top: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.lab-lane:nth-child(2),
+.lab-lane:last-child {
+  border-color: var(--accent);
+}
+.lab-lane:nth-child(3) {
+  border-color: var(--minus);
+}
+.lab-lane > .desk-row {
+  padding: 3px 7px;
+}
+.lab-lane .desk-card {
+  gap: 6px;
+}
+#desk .lab-lane button {
+  padding: 4px 6px;
+}
+.lab-hub {
+  grid-template-columns: 1fr minmax(50px, 24%) 68px;
+  align-items: center;
+  font-size: 13px;
+}
+.lab-hub meter {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--accent);
+}
+.lab-hub meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+.lab-replay {
+  grid-template-columns: minmax(185px, 32%) 1fr;
+}
+.lab-timeline {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  max-height: 48vh;
+  overflow: auto;
+  border-left: 1px solid var(--rule);
+}
+#desk .lab-timeline button {
+  flex-shrink: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+}
+#desk .lab-timeline [aria-current] {
+  background: var(--add);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+#desk input[type='range'] {
+  accent-color: var(--accent);
+  padding: 0;
+}
+.lab-pair .desk-text {
+  max-height: 200px;
+  overflow: auto;
+}
+#desk .desk-card[hidden],
+#desk button[hidden] {
+  display: none;
+}
+@media (max-width: 720px) {
+  .lab-pair,
+  .lab-replay {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lab-timeline {
+    max-height: 25vh;
+  }
+}
+
+/* Browser-rendered menus stay visible on the mirrored terminal surface. */
+@supports (appearance: base-select) {
+  .lab-select,
+  .lab-select::picker(select) {
+    appearance: base-select;
+  }
+  .lab-select::picker(select) {
+    max-height: 36vh;
+    background: var(--side);
+    color: var(--txt);
+    font: 14px/1.5 var(--mono);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+  }
+  .lab-select option {
+    padding: 7px 10px;
+    overflow-wrap: anywhere;
+  }
+  .lab-select option:is(:checked, :hover, :focus) {
+    background: var(--add);
+    color: var(--accent);
+  }
+}

@@ -1,5 +1,5 @@
 import type { ViewState } from '../core/workspace'
-export const events = ['complete', 'failed', 'approval'] as const
+export const events = ['complete', 'failed', 'approval', 'maintenance'] as const
 type EventName = (typeof events)[number]
 export function alerts(before: ViewState['sessions'], after: ViewState['sessions']) {
   const result: EventName[] = []
@@ -20,6 +20,7 @@ export function alerts(before: ViewState['sessions'], after: ViewState['sessions
 }
 export async function desktopAlert(event: EventName | 'test', es: boolean) {
   const messages = {
+    maintenance: es ? 'Nuevos hallazgos de mantenimiento' : 'New maintenance findings',
     complete: es ? 'Tarea completada' : 'Task finished',
     failed: es ? 'Falló una prueba' : 'Test failed',
     approval: es ? 'Permiso pendiente' : 'Approval requested',

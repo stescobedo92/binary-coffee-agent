@@ -1,0 +1,75 @@
+:root {
+  color-scheme: dark;
+  background: #121514;
+  color: #e0e5e2;
+  font:
+    16px/1.55 'Cascadia Mono',
+    Consolas,
+    monospace;
+}
+main {
+  max-width: 35rem;
+  margin: auto;
+  padding: 1rem;
+}
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.1rem;
+  border-bottom: 1px solid #303933;
+  padding-bottom: 1rem;
+}
+h1::before {
+  content: '';
+  width: 2rem;
+  height: 2rem;
+  background: #01cd6a;
+  mask: url('/brand.png') center / contain no-repeat;
+}
+h2 {
+  font-size: 1.35rem;
+  color: #79e3a4;
+  margin: 0.5rem 0;
+}
+section {
+  border-left: 3px solid #01cd6a;
+  background: #1c211f;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+small,
+p {
+  color: #acb7b1;
+}
+small,
+label {
+  display: block;
+}
+label {
+  padding: 0.65rem 0;
+}
+pre {
+  white-space: pre-wrap;
+  font-size: 0.9rem;
+}
+button,
+textarea {
+  font: inherit;
+  padding: 0.8rem;
+  width: 100%;
+  box-sizing: border-box;
+  background: #121514;
+  border: 1px solid #303933;
+  border-radius: 4px;
+  margin-top: 0.8rem;
+}
+.primary {
+  background: #01cd6a;
+  color: #06190d;
+  font-weight: 700;
+}
+input {
+  accent-color: #01cd6a;
+  margin-right: 0.6rem;
+}

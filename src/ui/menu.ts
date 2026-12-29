@@ -335,6 +335,14 @@ export function panelTitles(t: ReturnType<typeof tr>) {
     workspace: t('Espacio multirrepositorio', 'Multi-repository workspace'),
     docs: t('Generar documentación', 'Generate documentation'),
     visual: t('Regresión visual', 'Visual regression'),
+    compare: t('Comparación de modelos', 'Model comparison'),
+    architect: t('Agente arquitecto', 'Architecture review'),
+    maintenance: t('Mantenimiento continuo', 'Continuous maintenance'),
+    replay: t('Reproducción y bifurcaciones', 'Replay and branch'),
+    mobile: t('Control desde el móvil', 'Mobile control'),
+    sandbox: t('Contenedor desechable', 'Disposable container'),
+    kanban: t('Tablero de agentes', 'Agent board'),
+    evaluate: t('Evaluación de la solución', 'Solution evaluation'),
     github: t('GitHub y conflictos', 'GitHub and conflicts'),
     memory: t('Memoria del proyecto', 'Project memory'),
     terminal: t('Terminal de la sesión', 'Session terminal'),
@@ -510,6 +518,14 @@ export function menu(
     case 'fallback':
       hint = continuityMenu(s, view, choices)
       break
+    case 'compare':
+    case 'architect':
+    case 'maintenance':
+    case 'replay':
+    case 'mobile':
+    case 'sandbox':
+    case 'kanban':
+    case 'evaluate':
     case 'explorer':
     case 'editor':
     case 'impact':
@@ -692,7 +708,7 @@ export function menu(
           'Choose Agent or Auto in a trusted Git repository.',
         )
       for (const tab of [...(s.sessions ?? [])].reverse())
-        if (tab.assignment)
+        if (tab.assignment && ['implementation', 'tests', 'review'].includes(tab.assignment.role))
           choices.push({
             name: tab.title,
             note: [

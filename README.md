@@ -150,13 +150,33 @@ After the agent finishes editing, open **Changes → Review changes** or `/chang
 - **`/compact`** starts the next model request with a local summary of goals, decisions, tasks and files. The full transcript stays available locally. Enable automatic compaction at 75% of the model's context window if desired.
 - **`/fallback`** lets you authorize a second provider for this session. On quota errors or temporary outages, Binary Coffee can retry once with a compatible model within your routing price ceiling. The alternate provider may receive conversation content, attachments and project notes, and may charge for the request. There is no automatic retry while approval is pending or a tool is running.
 
+## Compare models and review evidence
+
+Start in a trusted Git repository. Pick two connected models in `/compare`, give them the same task and confirm **Send to both**. Each gets a separate [Git worktree](https://git-scm.com/docs/git-worktree) at the same commit of the main checkout. Uncommitted edits stay in their original checkout. Both models can incur charges. Worktrees separate file edits but share the host and Git repository.
+
+[![Two responses to the same request in Binary Coffee](docs/screenshots/lab/19-comparison.png)](docs/README.md#agent-tools)
+
+Open each tab for approvals and diffs. The comparison shows each first response, file totals, recorded local checks, elapsed time, output tokens and cost when available. A missing price means the provider did not report a positive amount. A task without a recorded check has no test verdict. Review the worktrees before deciding what to integrate.
+
+Use `/kanban` to assign a task to an agent. Confirm the location before starting. A Git task uses a new checkout of the main repository's HEAD. In a folder without Git the agent uses that folder directly. In both the board and comparison, workers use Auto only when launched from Auto. Otherwise they ask for approval.
+
+A finished run moves to **In review**. Open its session and type `/evaluate`. Match each requirement to a recorded check, a patch or a response. Inspect the preview, add missing requirements and confirm the evaluation to move the card to **Done**. Failed local checks block approval until the same check succeeds. A later turn invalidates the review. This is a human sign-off on recorded evidence. It does not certify the current state of files edited outside Binary Coffee.
+
 ## Project tools
 
-Open a trusted folder and select the gear next to the language switch. The graphical terminal, full-screen window and web view share [16 tool tabs](docs/screenshots/studio/02-tabs.png). Scroll horizontally with the mouse wheel, or focus a tab, move with the arrow keys, Home or End and press Enter. You can also type a command directly. In native text mode, use the command menu for notes, workflows, schedules, model routing and command history.
+Open a trusted folder and select the gear next to the language switch. The graphical terminal, full-screen window and web view share [24 tool tabs](docs/README.md#agent-tools). Scroll horizontally with the mouse wheel, or focus a tab, move with the arrow keys, Home or End and press Enter. You can also type a command directly. In native text mode, use the command menu for notes, workflows, schedules, model routing and command history.
 
 | Command | How to use it |
 | --- | --- |
-| `/memory` | Save architecture notes, conventions, decisions and preferences. For example, `/memory conventions Use bun test for the web package`. Notes apply across sessions in this project. The selected provider receives these notes on future turns. Keep secrets out of them. |
+| `/compare` | [Compare two models](#compare-models-and-review-evidence) on the same task. Review usage, changes and check results side by side. |
+| `/kanban` | Assign a task, block or resume a pending card and open its agent session to answer a question or review the work. Removing a card leaves its session intact. |
+| `/evaluate` | Review evidence for the latest request or a board assignment. Put one requirement on each line for best results. Select **Ask for verification** to prepare a follow-up. |
+| `/replay` | Inspect prompts, interventions, tools, errors and turn diffs in order. Step through manually or select **Play**. Reduced motion keeps manual navigation. Replay never runs a command. Only recent in-memory logs include command arguments. |
+| `/architect` | Inspect dependency cycles, high-connectivity modules and repeated code. **Prepare draft** lets you check the report before sharing it. **Ask specialist** opens a new Chat with the report after confirmation. |
+| `/maintenance` | Review possible unused symbols, synchronous operations and TODO markers. Watch for changes every five minutes while the session tab stays open. Use **npm versions** to check dependencies separately. |
+| `/sandbox` | [Run a command in Docker](#run-a-disposable-container) using a disposable copy of the checkout. |
+| `/mobile` | [Pair one device](#pair-a-mobile-device) with the active session to check progress, answer questions and handle one-time approvals. |
+| `/memory` | Save project notes such as `/memory conventions Use bun test for the web package`. Repeated preference lines in distinct turns can appear as suggestions. **Review** copies a suggestion to the editor. Only **Save** adds it to future project prompts. Keep secrets out of notes. |
 | `/explorer` | Browse directories and open a UTF-8 file. Select a range or use the whole file and choose **Add to chat**. Review the draft before sending it to the model. |
 | `/editor` | Edit text files up to 256 KiB with line numbers. Smaller files have syntax highlighting. Press Ctrl+S to save. If the disk version changed, your draft stays available in the current window. |
 | `/terminal` | Open an interactive terminal beneath the conversation. Run a command, watch its output and use Ctrl+C to interrupt it. This shell runs as your OS user, independently of agent approvals. The tab also shows the agent's command and test history. |
@@ -166,7 +186,7 @@ Open a trusted folder and select the gear next to the language switch. The graph
 | `/visual` | Set a baseline for a local page, change the app and compare the same URL. Adjust the RGB threshold and inspect the highlighted differences and changed pixel count. The baseline stays in memory for the session. |
 | `/docs` | Preview and select updates to the project map in README, API routes, a Mermaid dependency diagram and the session change list. Confirm to write the selected sections. Text outside the managed markers is preserved. |
 | `/usage` | Compare input, cached and output tokens, elapsed time and estimated USD by model, session and project. Totals cover retained sessions. A dash marks unavailable data and an asterisk marks a partial price estimate. |
-| `/notifications` | Enable desktop alerts for completed tasks, failed checks and permission requests. Choices apply to this window until exit. Use the test button to check OS delivery. |
+| `/notifications` | Enable desktop alerts for completed tasks, failed checks, permission requests and new maintenance findings. Choices apply to this window until exit. Use the test button to check OS delivery. |
 | `/router` | Pick a fast model and a model for complex tasks. Check a sample prompt locally, then enable routing. Balanced weighs prompt length, task wording and attachments. Speed favors the fast model. Budget prefers the lower published rate when both rates are known. |
 | `/preview` | Start your local web app and enter an HTTP address such as `http://localhost:5173`. Click an element on the snapshot or choose it from the list. **Add to chat** inserts the page path, CSS selector and visible text in your draft. Add instructions and review before sending. |
 | `/workflows` | Save a reusable prompt such as `/workflows review Review $args for regressions and missing tests.` Run it with `/review src/core`. Workflows use the current chat mode and permissions. |
@@ -178,6 +198,33 @@ Open a trusted folder and select the gear next to the language switch. The graph
 **Local previews.** Use Edge or Chrome and a server on `localhost` or `127.0.0.1` with an explicit port of 1024 or higher. Each capture opens a fresh browser profile. The preview restricts requests to the selected origin and blocks WebSockets. Apps that need authentication, external resources or another API origin may look different. Capture again to refresh.
 
 **Scheduling.** Keep Binary Coffee running. Intervals start when you enable the job. Jobs skip busy intervals, pause on restart and never inherit Auto or Bypass. Pausing prevents future starts. Use the Stop button in the job's tab to interrupt a turn already in progress. Each run can consume model usage.
+
+### Branch a conversation
+
+In `/replay`, select a message from an idle session. **Branch and edit** loads a request into a new draft. **Branch from here** continues from the selected reply. The original session stays intact. The new tab shows the text through the selected point and passes a compact summary to the model on the next turn. It uses the main checkout and does not rewind files, transfer attachments or copy tool permissions.
+
+### Interpret project findings
+
+Architecture and maintenance use the local source index. The limits are 4,000 files, 20 MiB in total and 384 KiB per file. Dynamic imports, generated code and reflection can affect the results. Verify each candidate before refactoring. Specialist reports include file and symbol names. Enable maintenance notifications in `/notifications` to receive an alert when the local finding count increases.
+
+The optional npm check sends up to 40 unscoped dependency names from the root `package.json` to the public npm registry. It compares simple exact, caret and tilde declarations with the latest release. An arrow marks a version outside the declared range. It does not inspect the lockfile or install packages.
+
+### Run a disposable container
+
+Use a local Docker engine with Linux containers and a cached image that includes `/bin/sh` and `tar`. For example, select `alpine:3` in `/sandbox`, enter `id && ls` and confirm **Run offline**. Choose an image that includes your runtime to install packages or run tests.
+
+Binary Coffee streams tracked files and non-ignored untracked files from the Git checkout. It skips hidden paths, links, known credential names and common build outputs. The snapshot is limited to 5,000 files and 64 MiB. Review your project for other sensitive files, especially before enabling network access. A networked command can send copied data elsewhere.
+
+The [Docker run](https://docs.docker.com/reference/cli/docker/container/run/) uses a non-root user, a read-only root filesystem and writable temporary storage. [Resource limits](https://docs.docker.com/engine/containers/resource_constraints/) include one CPU, 768 MiB of memory and 128 processes. The run stops after three minutes. Stopping or finishing discards container changes. This applies to commands started in `/sandbox` only.
+
+### Pair a mobile device
+
+Mobile access is off by default. Open `/mobile` in the target session, choose **Pair device** and confirm. Use one of these connection methods.
+
+- **SSH tunnel**. Forward the port shown in Binary Coffee from the phone to the same port on the computer at `127.0.0.1`. Keep the tunnel open while using the pairing link.
+- **Private network with HTTPS**. Before launching Binary Coffee, set `BNCF_MOBILE_HOST` to the computer's private IPv4 address. Set `BNCF_MOBILE_CERT` and `BNCF_MOBILE_KEY` to absolute paths to the [TLS certificate and key](https://bun.sh/docs/runtime/http/tls). Use a certificate trusted by the phone and valid for that IP. Keep the private key outside the checkout.
+
+Reveal the single-use link and open it privately on the phone within three minutes. Whoever redeems it can see task progress, review requests, answer questions and approve individual operations. Redacted or incomplete requests require desktop review. The mobile page has no shell or prompt input. The session expires after 30 minutes, on a session switch or when you choose **Revoke access**. Pair again after refreshing the mobile page.
 
 ### Connect an issue tracker
 

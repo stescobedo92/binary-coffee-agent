@@ -68,6 +68,8 @@ export type Intervention = {
 }
 
 export interface Turn {
+  inherited?: boolean
+  evaluation?: { version: string; decisions: import('./lab').Decision[] }
   notice?: string
   automatic?: boolean
   interventions?: Intervention[]
@@ -197,6 +199,39 @@ export class Session {
     retry: boolean
   }
   scheduled = false
+  comparing = false
+  branchFrom(
+    parent: State,
+    index: number,
+    side: 'user' | 'assistant',
+    point?: import('./lab').BranchPoint,
+  ) {
+    const history = parent.history
+      .slice(0, index + (side === 'assistant' || point ? 1 : 0))
+      .map(({ prompt, model, agent, text, mode, effort, interventions }, i) => ({
+        text: i === index && point ? text.slice(0, point.offset) : text,
+        inherited: true,
+        prompt,
+        model: { ...model },
+        agent,
+        mode,
+        effort,
+        tasks: [],
+        interventions: interventions
+          ?.slice(0, i === index ? point?.notes : undefined)
+          .filter((i) => i.status === 'delivered')
+          .map((i) => ({ ...i, taskCount: 0, id: crypto.randomUUID() })),
+      }))
+    this.state.history = history
+    if (side === 'user')
+      this.state.draft = point
+        ? parent.history[index]!.interventions![point.notes]!.text
+        : parent.history[index]!.prompt
+    if (history.length) {
+      this.state.summary = handoff(this.state)
+      this.fresh = true
+    }
+  }
   saveRules?: (rules: Rule[]) => void
   projectOptions?: () => ProjectOptions | undefined
   private closed = false
@@ -362,6 +397,12 @@ export class Session {
       case 'console': {
         const records = s.consoleRecords ?? []
         const previous = records.find((r) => r.id === e.id)
+        const program =
+          /^\s*(bun|node|npm|npx|pnpm|yarn|git|python3?|pytest|go|cargo|dotnet|docker|pwsh|powershell|bash|sh|rg|ls|cat|make)(?:\.exe)?(?:\s|$)/i.exec(
+            e.command ?? '',
+          )?.[1]
+        const task = turn?.tasks.find((t) => t.id === e.id)
+        if (task && program) task.program = program
         // Raw command lines and output never enter Turn or SavedSession.
         const command = e.command ? terminalText(e.command).slice(0, 1024) : previous?.command
         if (command)
@@ -661,6 +702,7 @@ export class Session {
 
   private selectedModel(text: string, images: boolean) {
     const s = this.state
+    if (this.comparing && !s.history.length) return s.model
     const model =
       s.model &&
       routeModel(

@@ -21,12 +21,24 @@ test('linked checkouts start at HEAD, preserve existing edits and reject stale p
     await expect(trees.create()).rejects.toThrow()
     expect(() => trees.location('../test')).toThrow()
     trusted = true
-    const key = await trees.create()
+    const base = await trees.head!()
+    await expect(trees.create('--orphan')).rejects.toThrow()
+    const key = await trees.create(base)
     const other = trees.location(key)
     await trees.validate(key)
     expect(readFileSync(join(other.path, 'README.md'), 'utf8')).toBe(head)
     writeFileSync(join(other.path, 'README.md'), 'isolated change')
     expect(readFileSync(main, 'utf8')).toBe('local')
+    const second = trees.location(await trees.create(base))
+    expect(second.path).not.toBe(other.path)
+    expect(readFileSync(join(second.path, 'README.md'), 'utf8')).toBe(head)
+    for (const dir of [other.path, second.path])
+      expect(
+        execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+          windowsHide: true,
+          encoding: 'utf8',
+        }).trim(),
+      ).toBe(base)
     await expect(trees.validate('000000000000')).rejects.toThrow()
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

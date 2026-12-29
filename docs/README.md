@@ -2,6 +2,27 @@
 
 [Back to the project](../README.md)
 
+## Agent tools
+
+These screenshots show Binary Coffee in Spanish, running against a temporary Git clone. The comparison used two connected providers on a read-only request. The mobile capture used a second browser page at phone size.
+
+| Compare two models | Review a board task |
+| --- | --- |
+| [![Grok and GPT answering the same request](screenshots/lab/19-comparison.png)](screenshots/lab/19-comparison.png) | [![Board with pending, blocked and completed tasks](screenshots/lab/27-done.png)](screenshots/lab/27-done.png) |
+
+| Tool | What to look for |
+| --- | --- |
+| [Model comparison](screenshots/lab/19-setup.png) | Select two connected models. Compare their [answers and reported usage](screenshots/lab/19-comparison.png) in separate worktrees. |
+| [Architecture](screenshots/lab/20-architecture.png) | Dependency cycles, similar blocks and incoming and outgoing connections per module. |
+| [Replay](screenshots/lab/21-replay.png) | Move through the original request, a file read and the response. |
+| [Project memory](screenshots/lab/22-preferences.png) | Review a preference that appeared twice before saving it. |
+| [Mobile access](screenshots/lab/23-mobile-control.png) | Check the expiry or revoke access on the desktop. The [mobile view](screenshots/lab/23-phone.png) shows the paired session. |
+| [Disposable container](screenshots/lab/24-container.png) | A real offline Alpine run shows the unprivileged user, copied files and exit code. |
+| [Maintenance](screenshots/lab/25-maintenance.png) | Local monitoring and a separate check against the public npm registry. |
+| [Conversation branch](screenshots/lab/26-branch.png) | Continue after an answer or [edit an earlier prompt](screenshots/lab/26-edit-branch.png) in a separate tab. |
+| [Agent board](screenshots/lab/27-board.png) | Compare a task in review with the [same task after approval](screenshots/lab/27-done.png). |
+| [Solution evaluation](screenshots/lab/28-evaluation.png) | A requirement linked to a reviewed answer. |
+
 ## New sessions and project tools
 
 These captures come from Binary Coffee running in a temporary workspace with two local Git repositories. The interface is in Spanish. Select any image to view it at full resolution.

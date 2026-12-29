@@ -1,7 +1,7 @@
 import type { Language } from './engine'
 import type { Turn } from './session'
 
-export type Role = 'implementation' | 'tests' | 'review'
+export type Role = 'implementation' | 'tests' | 'review' | 'candidate' | 'card' | 'branch'
 export interface Assignment {
   group: string
   role: Role
@@ -9,6 +9,9 @@ export interface Assignment {
 }
 export const roleLabel = (role: Role, lang: Language) =>
   ({
+    candidate: lang === 'es' ? 'Comparación' : 'Comparison',
+    card: 'Kanban',
+    branch: lang === 'es' ? 'Bifurcación' : 'Branch',
     implementation: lang === 'es' ? 'Implementación' : 'Implementation',
     tests: lang === 'es' ? 'Pruebas' : 'Tests',
     review: lang === 'es' ? 'Revisión' : 'Review',

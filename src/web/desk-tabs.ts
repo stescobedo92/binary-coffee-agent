@@ -7,6 +7,18 @@ const tabs: Record<Panel, [string, string, string]> = {
   editor: ['Editor', 'Editor', 'm4 16 12-12 4 4L8 20H4v-4Zm10-10 4 4'],
   terminal: ['Terminal', 'Terminal', 'M3 4h18v16H3ZM7 9l3 3-3 3m6 0h4'],
   workspace: ['Repositorios', 'Repositories', 'M3 4h8v6H3ZM13 14h8v6h-8ZM7 10v7h6m4-3V7h-6'],
+  kanban: ['Tablero', 'Board', 'M3 4h18v16H3ZM9 4v16m6-16v16M6 8v4m6-4v7m6-7v2'],
+  compare: ['Modelos', 'Compare', 'M3 5h7v14H3ZM14 5h7v14h-7ZM6 9h1m10 0h1M6 13h1m10 0h1'],
+  replay: ['Reproducir', 'Replay', 'M3 10a9 9 0 1 1 2 8M3 4v6h6m1-2 6 4-6 4Z'],
+  evaluate: ['Evaluación', 'Evaluate', 'M9 4h6v4H9ZM8 6H4v15h16V6h-4M8 14l3 3 5-6'],
+  architect: [
+    'Arquitectura',
+    'Architecture',
+    'M9 3h6v5H9ZM3 16h6v5H3Zm12 0h6v5h-6ZM12 8v4M6 16v-4h12v4',
+  ],
+  maintenance: ['Mantenimiento', 'Maintenance', 'M3 12h5l3-8 4 16 2-8h4'],
+  sandbox: ['Contenedor', 'Container', 'm12 2 9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5M8 5l9 5'],
+  mobile: ['Móvil', 'Mobile', 'M6 2h12v20H6ZM10 5h4m-3 14h2'],
   issues: ['Tareas externas', 'Issues', 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0 M12 7v6m0 3v.2'],
   github: [
     'GitHub',
@@ -21,7 +33,7 @@ const tabs: Record<Panel, [string, string, string]> = {
   notifications: ['Avisos', 'Notifications', 'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4Zm6 3q2 2 4 0'],
   memory: ['Memoria', 'Memory', 'M5 3h14v18l-7-5-7 5Z'],
   router: [
-    'Modelos',
+    'Enrutamiento',
     'Routing',
     'M4 5h5c5 0 3 14 8 14h3m-3-3 3 3-3 3M4 19h4q2 0 3-3m3-8q1-3 3-3h3m-3-3 3 3-3 3',
   ],

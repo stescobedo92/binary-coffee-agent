@@ -3,6 +3,7 @@ import { join, posix } from 'node:path'
 import type { SymbolResults, IndexHit } from '../core/continuity'
 import { safeText } from '../core/engine'
 import { localPath } from '../engines/auto'
+import { diagnostics, type Signals } from './diagnostics'
 
 const source = /\.(?:[cm]?[jt]sx?|py|go|java|cs|php|rb|rs|swift|kt|c|cc|cpp|hpp|h)$/i
 const eligible = (file: string) =>
@@ -55,21 +56,44 @@ async function list(root: string) {
 }
 
 type Entry = {
+  signals: Signals
   stamp: string
   routes: string[]
   imports: string[]
   symbols: { name: string; kind: string; line: number }[]
   refs: Map<string, number>
 }
-function scan(text: string, stamp: string): Entry {
+function scan(text: string, stamp: string, analyze: boolean): Entry {
   const symbols: Entry['symbols'] = [],
     refs = new Map<string, number>(),
     deps = new Set<string>()
   const routes = new Set<string>()
   const lines = text.split('\n')
+  const signals: Signals = { debt: [], sync: [], blocks: [], repeated: new Set() }
+  const block: string[] = []
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!.trim().slice(0, 1200)
+    if (
+      analyze &&
+      signals.debt.length < 30 &&
+      /(?:\/\/|#|\/\*|\*)\s*(?:TODO|FIXME|HACK|XXX)\b/i.test(raw)
+    )
+      signals.debt.push(i + 1)
     if (!raw || /^(?:\/\/|#\s|\/\*|\*)/.test(raw)) continue
+    if (
+      analyze &&
+      signals.sync.length < 30 &&
+      /\b(?:readFileSync|readdirSync|writeFileSync|execSync|execFileSync|spawnSync|sleepSync)\s*\(/.test(
+        raw,
+      )
+    )
+      signals.sync.push(i + 1)
+    if (analyze && raw.length > 3 && signals.blocks.length < 600) {
+      block.push(raw.replace(/\s+/g, ' '))
+      if (block.length > 6) block.shift()
+      if (block.length === 6 && block.join('').length > 150)
+        signals.blocks.push({ digest: Bun.hash(block.join('\n')), line: i + 1 })
+    }
     const route =
       /(?:\b(?:app|router|server|api|fastify)\.|@\w+\.?|@|\bMap|\[Http)(get|post|put|patch|delete|options|head|route)\s*\(\s*['"]([/\w:{}.-]{1,180})['"]/i.exec(
         raw,
@@ -100,8 +124,9 @@ function scan(text: string, stamp: string): Entry {
     if (refs.size < 1500)
       for (const token of line.match(/[a-zA-Z_$][\w$]{1,99}/g) ?? [])
         if (!refs.has(token)) refs.set(token, i + 1)
+        else if (analyze) signals.repeated.add(token)
   }
-  return { stamp, imports: [...deps], refs, symbols, routes: [...routes] }
+  return { stamp, imports: [...deps], refs, symbols, routes: [...routes], signals }
 }
 
 // Per-checkout, in memory and opt-in. Reuse unchanged parses on subsequent
@@ -110,6 +135,7 @@ export class CodeIndex {
   private entries = new Map<string, Entry>()
   private running?: Promise<void>
   private limited = false
+  private analyze = false
   constructor(private root: string) {}
   private async rebuild() {
     const paths = await list(this.root)
@@ -129,12 +155,12 @@ export class CodeIndex {
           this.limited = true
           break
         }
-        const stamp = [s.size, s.mtimeMs, s.ctimeMs, s.ino].join('/')
+        const stamp = [s.size, s.mtimeMs, s.ctimeMs, s.ino, this.analyze].join('/')
         const cached = this.entries.get(file)
         if (cached?.stamp === stamp) next.set(file, cached)
         else {
           const text = await readFile(path, 'utf8')
-          if (!text.includes('\0')) next.set(file, scan(text, stamp))
+          if (!text.includes('\0')) next.set(file, scan(text, stamp, this.analyze))
         }
       } catch {
         /* A concurrent rename is picked up by the next refresh. */
@@ -172,6 +198,16 @@ export class CodeIndex {
       }
     })
     return { nodes, limited: this.limited }
+  }
+  async diagnostics() {
+    // Keep block hashing off the ordinary search path. Finish any in-flight
+    // search first so the next refresh indexes every file with signals.
+    if (!this.analyze) {
+      await this.running
+      this.analyze = true
+    }
+    const graph = await this.graph()
+    return diagnostics(graph, this.entries)
   }
   async impact(file: string) {
     const { nodes, limited } = await this.graph()

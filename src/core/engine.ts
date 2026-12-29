@@ -78,6 +78,7 @@ export type Permission = {
   rule?: Rule
 }
 export type Task = {
+  program?: string
   localCheck?: true
   id: string
   name: string

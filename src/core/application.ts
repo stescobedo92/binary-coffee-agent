@@ -2,7 +2,7 @@ import { type Workspace, type TabAction, type ViewState } from './workspace'
 import type { Startup } from './startup'
 
 export type Client = Pick<Workspace, 'state' | 'dispatch' | 'subscribe' | 'setDraft' | 'image'> &
-  Partial<Pick<Workspace, 'usage' | 'setScope'>>
+  Partial<Pick<Workspace, 'usage' | 'setScope' | 'lab'>>
 
 // Stable UI binding when a user explicitly leaves the demo. Nothing from the
 // demo, including its drafts and example model IDs, is sent to the live engine.
@@ -28,6 +28,9 @@ export class Application implements Client {
   }
   setScope(paths: string[]) {
     this.workspace.setScope(paths)
+  }
+  lab(action: import('./lab').LabAction, source: string) {
+    return this.workspace.lab(action, source)
   }
   usage() {
     return this.workspace.usage()
