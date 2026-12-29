@@ -16,11 +16,15 @@ import {
   type Permission,
   type ProjectLocation,
   type Task,
+  type Todo,
+  type Question,
+  type Answer,
 } from './engine'
 import type { SavedSession } from './snapshot'
 
 export interface Turn {
   prompt: string
+  mode?: Mode
   agent: string
   model: Model
   text: string
@@ -43,6 +47,8 @@ export interface State extends Catalog, ProjectLocation {
   tokens: number
   history: Turn[]
   permissions: Permission[]
+  questions: Question[]
+  todos: Todo[]
   changes: Change[]
   error?: string
   draft: string
@@ -63,6 +69,7 @@ export type Action =
   | { type: 'cancelAuth' }
   | { type: 'send'; text: string; skill?: string }
   | { type: 'reply'; id: string; allow: boolean }
+  | { type: 'answer'; id: string; answers?: Answer[] }
   | { type: 'model' | 'agent' | 'mode' | 'lang'; value: string }
   | { type: 'cancel' }
   | { type: 'reset' }
@@ -97,6 +104,8 @@ export class Session {
       tokens: 0,
       history: [],
       permissions: [],
+      questions: [],
+      todos: [],
       changes: [],
       draft: '',
       connections: [],
@@ -114,7 +123,7 @@ export class Session {
         updatedAt: saved.updatedAt,
         agent: saved.agent,
         model: saved.model,
-        mode: saved.mode,
+        todos: saved.todos ?? [],
         tokens: saved.tokens,
         history: saved.history,
         changes: saved.changes,
@@ -134,6 +143,7 @@ export class Session {
       mode,
       tokens,
       history,
+      todos: this.state.todos,
       changes,
       draft,
       reference: this.reference,
@@ -211,11 +221,21 @@ export class Session {
       case 'delta':
         if (turn) turn.text += e.text
         break
+      case 'todos':
+        s.todos = e.items
+        break
+      case 'question':
+        if (!s.questions.some((q) => q.id === e.question.id)) s.questions.push(e.question)
+        break
+      case 'answered':
+        s.questions = s.questions.filter((q) => q.id !== e.id)
+        break
       case 'task': {
         if (!turn) break
         const task = turn.tasks.find((t) => t.id === e.task.id)
         if (task) {
           task.status = e.task.status
+          if (e.task.issue) task.issue = e.task.issue
           if (e.task.detail) task.detail = e.task.detail
           if (e.task.server) task.server = e.task.server
           if (task.status !== 'running' && task.startedAt)
@@ -256,6 +276,7 @@ export class Session {
         s.busy = false
         s.error = e.error
         s.permissions = []
+        s.questions = []
         this.deciding.clear()
         break
     }
@@ -271,6 +292,16 @@ export class Session {
         if (s.busy || this.resetInProgress) return
         if (action.value === 'agent' || action.value === 'plan' || action.value === 'ask')
           s.mode = action.value
+      } else if (action.type === 'answer') {
+        if (!this.engine.answer || s.questions[0]?.id !== action.id || this.deciding.has(action.id))
+          return
+        this.deciding.add(action.id)
+        s.error = undefined
+        try {
+          await this.engine.answer(action.id, action.answers)
+        } finally {
+          this.deciding.delete(action.id)
+        }
       } else if (action.type === 'reply') {
         if (s.permissions[0]?.id !== action.id || this.deciding.has(action.id)) return
         this.deciding.add(action.id)
@@ -333,7 +364,15 @@ export class Session {
             } finally {
               this.resetInProgress = false
             }
-            Object.assign(s, { history: [], changes: [], permissions: [], tokens: 0, error: undefined })
+            Object.assign(s, {
+              history: [],
+              todos: [],
+              questions: [],
+              changes: [],
+              permissions: [],
+              tokens: 0,
+              error: undefined,
+            })
             this.reference = undefined
             break
           case 'send': {
@@ -348,6 +387,7 @@ export class Session {
             s.draft = ''
             s.history.push({
               prompt: text,
+              mode: s.mode,
               agent: s.mode === 'plan' ? 'Plan' : s.agent.name,
               model: s.model,
               text: '',

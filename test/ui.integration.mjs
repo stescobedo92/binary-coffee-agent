@@ -118,6 +118,9 @@ async function testAgent() {
     await page.locator('[data-action=allow]').waitFor()
 
     assert.match(await page.locator('.step-name').innerText(), /MCP · cafe \/ brew_espresso/)
+    assert.match(await page.locator('.event summary').innerText(), /Actividad · 1.*bean/s)
+    assert.equal(await page.locator('#panel-tasks .task').count(), 0)
+    assert.equal(await page.locator('.response .turn-heading .identity').count(), 2)
     assert.match(await page.locator('.service.waiting').innerText(), /cafe/)
     assert.equal(await page.locator('.service.in-use').count(), 0)
     assert.match(await page.locator('#phase').innerText(), /Esperando permiso/)
@@ -140,6 +143,19 @@ async function testAgent() {
     assert.equal(await page.locator('.service.in-use').count(), 0)
     if (process.env.BNCF_SHOTS)
       await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpResult.png') })
+    await page.locator('#prompt').fill('Pregunta de interfaz')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('#questions:not([hidden]),[data-action=allow]')
+    if (await page.locator('[data-action=allow]').count())
+      await page.locator('[data-action=allow]').click()
+    const form = page.locator('#questions')
+    await form.getByText('Latte', { exact: true }).click()
+    assert.equal(await form.locator('input:checked').count(), 1)
+    await page.keyboard.press('Control+Enter')
+    await page.waitForSelector('#questions[hidden]', { state: 'attached' })
+    await page.waitForSelector('#prompt:enabled')
+    assert.equal(await page.locator('#log .error').count(), 0)
+    assert.equal(await page.locator('.response').last().locator('.step.done').count(), 1)
   } finally {
     agent.stdin.end()
     await page.close()
@@ -251,6 +267,7 @@ try {
         status: 'done',
         name: 'Read file ' + i,
       }))
+      s.todos = entries.map((i) => ({ content: 'Deliverable ' + i, status: 'pending' }))
       s.changes = entries.map((i) => ({ ...s.changes[0], file: 'src/search-' + i + '.ts' }))
       s.skills = entries.map((i) => ({ id: String(i), name: 'review-' + i, description: 'Review' }))
       s.services = entries.map((i) => ({ name: 'db-' + i, status: 'connected' }))

@@ -27,6 +27,20 @@ export function validAction(value: unknown): value is TabAction {
       )
     case 'reply':
       return typeof a.id === 'string' && typeof a.allow === 'boolean'
+    case 'answer':
+      return (
+        typeof a.id === 'string' &&
+        (a.answers === undefined ||
+          (Array.isArray(a.answers) &&
+            a.answers.length <= 64 &&
+            a.answers.every(
+              (x) =>
+                x &&
+                Array.isArray(x.choices) &&
+                x.choices.every(Number.isSafeInteger) &&
+                (x.text === undefined || (typeof x.text === 'string' && x.text.length <= 8192)),
+            )))
+      )
     case 'model':
     case 'agent':
     case 'lang':

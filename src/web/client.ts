@@ -22,6 +22,9 @@ import {
   taskTime,
   turnParts,
   taskStatus,
+  todoCount,
+  todoMark,
+  activityModel,
   waitingForApproval,
   percent,
   short,
@@ -535,8 +538,9 @@ function renderMarkdown(blocks: Block[], key: string) {
   return result
 }
 
-function activityRows(tasks: Task[], key: string) {
+function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
   const summary = node('summary', '', t('Actividad', 'Activity') + ' · ' + tasks.length)
+  if (metadata) summary.append(metadata)
   const group = node('details', 'event', summary)
   group.open =
     openActivities.get(key) ??
@@ -612,6 +616,12 @@ function transcript(autoscroll = true) {
       prompt.append(part.startsWith('@') ? span('link', part) : part)
     const key = state.active + '/' + turnIndex
     const reply = node('div', 'reply')
+    const meta = node('span', 'turn-heading', identity(turn.model))
+    if (turn.elapsedMs && turn.elapsedMs >= 1000)
+      meta.append(span('quiet', '· ' + duration(turn.elapsedMs)))
+    if (turn.outputTokens) meta.append(span('quiet', '· ↓ ' + short(turn.outputTokens) + ' tokens'))
+    const inActivity = activityModel(turn)
+    if (inActivity && (!turn.tasks.length || rawViews.has(key))) reply.append(meta)
     if (rawViews.has(key)) reply.append(node('pre', 'raw', turn.text))
     else {
       for (const [i, part] of turnParts(turn).entries()) {
@@ -619,7 +629,7 @@ function transcript(autoscroll = true) {
         reply.append(
           typeof part === 'string'
             ? renderMarkdown(markdown(part), partKey)
-            : activityRows(part, partKey),
+            : activityRows(part, partKey, inActivity && !meta.parentElement ? meta : undefined),
         )
       }
       if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
@@ -664,17 +674,15 @@ function transcript(autoscroll = true) {
           ),
         )
     }
-    const meta = node('div', 'turn-heading', identity(turn.model))
-    if (turn.elapsedMs && turn.elapsedMs >= 1000)
-      meta.append(span('quiet', '· ' + duration(turn.elapsedMs)))
-    if (turn.outputTokens) meta.append(span('quiet', '· ↓ ' + short(turn.outputTokens) + ' tokens'))
+    const footer = inActivity ? node('div', 'turn-heading response-actions') : meta
+    footer.dataset.turnActions = String(turnIndex)
     if (turn.text)
-      meta.append(
+      footer.append(
         space(),
         actions(key, turn.text, t('Copiar respuesta', 'Copy response'), () => {
-          const offset = meta.getBoundingClientRect().top
+          const offset = footer.getBoundingClientRect().top
           transcript(false)
-          const next = log.querySelectorAll<HTMLElement>('.response .turn-heading')[turnIndex]
+          const next = log.querySelector<HTMLElement>('[data-turn-actions="' + turnIndex + '"]')
           if (next) {
             log.scrollTop += next.getBoundingClientRect().top - offset
             next
@@ -683,7 +691,7 @@ function transcript(autoscroll = true) {
           }
         }),
       )
-    reply.append(meta)
+    if (!inActivity || turn.text) reply.append(footer)
     content.append(
       node('div', 'prompt', node('b', '', '❯'), prompt),
       node('div', 'turn response', span('dot', '●'), reply),
@@ -920,6 +928,7 @@ function sidebar() {
     state.model?.context,
     state.tokens,
     tasks,
+    state.todos,
     state.permissions.map((p) => p.id),
     changes.map((f) => [f.file, f.additions, f.deletions]),
     state.services,
@@ -978,18 +987,16 @@ function sidebar() {
     group(
       'tasks',
       t('Tareas', 'Tasks'),
-      tasks.filter((k) => k.status === 'done').length + '/' + tasks.length,
-      tasks.map((task) =>
+      todoCount(state.todos),
+      state.todos.map((task) =>
         node(
           'div',
           'task',
           span(
-            task.status === 'failed' ? 'neg' : 'accent',
-            waitingForApproval(state, task)
-              ? '!'
-              : { running: '◉', failed: '×', done: '✓' }[task.status],
+            ['cancelled', 'pending'].includes(task.status) ? 'quiet' : 'accent',
+            todoMark[task.status],
           ),
-          span(task.status === 'running' ? 'strong' : 'muted', taskName(task)),
+          span(task.status === 'in_progress' ? 'strong' : 'muted', task.content),
         ),
       ),
     ),
@@ -1099,6 +1106,71 @@ function progress() {
   if (el('metrics').textContent !== line) el('metrics').textContent = line
   clock ??= setInterval(progress, 1000)
 }
+const questions = el('questions')
+function drawQuestions() {
+  const form = state.permissions.length ? undefined : state.questions[0]
+  const key = form ? state.active + '/' + form.id : ''
+  if (questions.dataset.form === key) return
+  questions.dataset.form = key
+  questions.replaceChildren()
+  questions.hidden = !form
+  if (!form) return
+  questions.append(span('accent', form.title))
+  const read = form.fields.map((field, i) => {
+    const group = node('fieldset', '', node('legend', 'strong', field.title))
+    if (field.description) group.append(node('p', 'muted', field.description))
+    const custom = node('input', 'custom-answer')
+    const options = field.options.map((opt, j) => {
+      const choice = node('input')
+      choice.type = field.multiple ? 'checkbox' : 'radio'
+      choice.name = 'field-' + i
+      choice.onchange = () => {
+        if (!field.multiple) custom.value = ''
+      }
+      const label = node('label', '', choice, span('', opt.label))
+      if (opt.description) label.append(span('muted', opt.description))
+      group.append(label)
+      return { choice, j }
+    })
+    if (field.custom) {
+      custom.placeholder = t('Escribe tu respuesta', 'Type your answer')
+      custom.maxLength = 8192
+      custom.autocomplete = 'off'
+      custom.setAttribute('aria-label', field.title)
+      custom.oninput = () => {
+        if (!field.multiple) for (const { choice } of options) choice.checked = false
+      }
+      group.append(custom)
+    }
+    questions.append(group)
+    return () => {
+      const choices = options.filter(({ choice }) => choice.checked).map(({ j }) => j)
+      const text = custom.value.trim()
+      const invalid = field.required && !choices.length && !text
+      group.classList.toggle('missing', invalid)
+      if (!invalid) return { choices, text }
+    }
+  })
+  const send = node('button', 'primary', t('Responder', 'Answer'), '  Ctrl ↵')
+  const skip = node('button', 'muted', t('Cancelar turno', 'Cancel turn'), '  Esc')
+  const hint = span('neg')
+  questions.append(node('div', 'decision', send, skip, hint))
+  async function settle(skipForm: boolean) {
+    if (!form || questions.dataset.form !== key || send.disabled) return
+    const answers = skipForm ? undefined : read.map((get) => get()).filter((x) => x !== undefined)
+    if (answers && answers.length !== read.length) {
+      hint.textContent = t('Faltan respuestas', 'Complete the required fields')
+      questions.querySelector<HTMLElement>('.missing input')?.focus()
+      return
+    }
+    send.disabled = skip.disabled = true
+    await sync({ type: 'answer', id: form.id, answers })
+    send.disabled = skip.disabled = false
+    if (state.error) hint.textContent = state.error
+  }
+  send.onclick = () => void settle(false)
+  skip.onclick = () => void settle(true)
+}
 function draw() {
   translate()
   progress()
@@ -1146,6 +1218,7 @@ function draw() {
   input.disabled = state.busy || state.loading
   if (state.busy) input.placeholder = t('Esc para cancelar', 'Esc to cancel')
   transcript()
+  drawQuestions()
   sidebar()
   if (dialog.open) list()
 }
@@ -1420,7 +1493,14 @@ document.addEventListener('keydown', (e) => {
       row?.scrollIntoView({ block: 'nearest' })
     } else if (key === 'Enter' && !(e.target instanceof HTMLButtonElement)) choose(choices()[index])
     else return
-  } else if ((e.altKey || e.ctrlKey) && key.toLowerCase() === 'n') command('new')
+  } else if (!questions.hidden && (key === 'Escape' || (key === 'Enter' && e.ctrlKey))) {
+    questions
+      .querySelector<HTMLButtonElement>(
+        key === 'Escape' ? '.decision button.muted' : '.decision button.primary',
+      )
+      ?.click()
+  } else if (questions.contains(e.target as Node) && !e.ctrlKey && !e.altKey) return
+  else if ((e.altKey || e.ctrlKey) && key.toLowerCase() === 'n') command('new')
   else if (e.ctrlKey && key === 'w') command('close')
   else if (e.ctrlKey && key === 'b') command('panel')
   else if (e.ctrlKey && key === 'l') command('language')

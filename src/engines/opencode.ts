@@ -11,10 +11,13 @@ import {
   type Engine,
   type Mode,
   type Prompt,
+  type Answer,
+  type Todo,
 } from '../core/engine'
 import { identity } from '../core/identity'
 import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
+import { readTodos, failureKind, questionForm } from './agent-tools'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
 // when two servers share a prefix, e.g. github and github_enterprise.
@@ -40,7 +43,7 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 
 const instructions: Record<Mode, string> = {
   agent:
-    'Use available workspace tools and relevant MCP tools to carry out the requested task. Check the result and report what actually ran. Respect the permission decisions of the user.',
+    'Use available workspace tools and relevant MCP tools to carry out the requested task. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark each item complete only after verifying it. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
   plan: 'Plan the requested work. You may request read access to inspect the project. Do not modify files or execute commands.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
 }
@@ -78,6 +81,7 @@ export async function host(options: OpenOptions, servers?: Record<string, unknow
       claude: false,
       directory: home,
       content: JSON.stringify({
+        experimental: { todo: true },
         ...isolated?.config,
         ...(servers && Object.keys(servers).length ? { mcp: { servers } } : {}),
         policies: rules,
@@ -139,7 +143,8 @@ export class OpenCodeEngine implements Engine {
   private applied = new Map<string, Change>()
   private children = new Set<string>()
   private servers: string[] = []
-  private tools = new Map<string, { name: string; server?: string }>()
+  private tools = new Map<string, { name: string; server?: string; todos?: Todo[] }>()
+  private forms = new Map<string, NonNullable<ReturnType<typeof questionForm>>>()
   private running = false
   private get location() {
     return { directory: this.options.directory }
@@ -357,9 +362,26 @@ export class OpenCodeEngine implements Engine {
         return
     }
     if (!this.session || !this.running) return
-    if (e.type === 'form.created' && e.data.form.sessionID === this.session) {
-      void this.cancel().catch((error) => this.fail(error))
-      this.fail('OpenCode · ' + e.data.form.title + ' · Unsupported form')
+    if (e.type === 'form.created') {
+      const { form } = e.data
+      if (form.sessionID !== this.session && !this.children.has(form.sessionID)) return
+      const request = questionForm(form)
+      if (!request) {
+        void this.sdk.session.form
+          .cancel({
+            sessionID: form.sessionID,
+            formID: form.id,
+            message: 'Ask the user directly in chat.',
+          })
+          .catch(() => this.emit({ type: 'warning', message: 'OpenCode · ' + safeText(form.title) }))
+        return
+      }
+      this.forms.set(form.id, request)
+      this.emit({ type: 'question', question: request.question })
+      return
+    }
+    if (e.type === 'form.replied' || e.type === 'form.cancelled') {
+      if (this.forms.delete(e.data.id)) this.emit({ type: 'answered', id: e.data.id })
       return
     }
     if (!('data' in e) || !e.data || typeof e.data !== 'object' || !('sessionID' in e.data)) return
@@ -382,7 +404,15 @@ export class OpenCodeEngine implements Engine {
         : []
       if (files.length && e.data.source && sessionID === this.session)
         this.proposals.set(e.data.source.id, files)
-      const details = [note, ...resources, metadata?.command, files.length ? undefined : metadata?.diff]
+      const pendingTask =
+        e.data.source && sessionID === this.session ? this.tools.get(e.data.source.id) : undefined
+      const preview = pendingTask?.todos?.map((item) => '• ' + item.content).join('\n')
+      const details = [
+        note,
+        ...(preview ? [preview] : resources),
+        metadata?.command,
+        files.length ? undefined : metadata?.diff,
+      ]
         .filter((v) => typeof v === 'string')
         .join('\n')
       this.emit({
@@ -424,6 +454,7 @@ export class OpenCodeEngine implements Engine {
       case 'session.tool.called': {
         const tool = this.tools.get(e.data.id)
         if (tool && !tool.server) {
+          if (tool.name === 'todowrite') tool.todos = readTodos(e.data.input.todos)
           const detail = toolDetail(tool.name, e.data.input)
           if (detail)
             this.emit({ type: 'task', task: { id: e.data.id, ...tool, detail, status: 'running' } })
@@ -431,8 +462,13 @@ export class OpenCodeEngine implements Engine {
         break
       }
       case 'session.tool.success':
-      case 'session.tool.failed':
+      case 'session.tool.failed': {
+        const tool = this.tools.get(e.data.id)
         if (e.type === 'session.tool.success') {
+          if (tool?.name === 'todowrite' && !tool.server) {
+            const items = readTodos(e.data.metadata?.todos) ?? tool.todos
+            if (items) this.emit({ type: 'todos', items })
+          }
           for (const f of this.proposals.get(e.data.id) ?? []) this.applied.set(f.file, f)
         }
         this.proposals.delete(e.data.id)
@@ -440,12 +476,14 @@ export class OpenCodeEngine implements Engine {
           type: 'task',
           task: {
             id: e.data.id,
-            name: this.tools.get(e.data.id)?.name ?? 'tool',
+            name: tool?.name ?? 'tool',
+            issue: e.type === 'session.tool.failed' ? failureKind(e.data.error.message) : undefined,
             status: e.type === 'session.tool.success' ? 'done' : 'failed',
           },
         })
         this.tools.delete(e.data.id)
         break
+      }
       case 'session.step.ended': {
         const t = e.data.tokens
         if (t)
@@ -467,6 +505,7 @@ export class OpenCodeEngine implements Engine {
   }
 
   private fail(error: unknown) {
+    this.forms.clear()
     this.pending.clear()
     this.proposals.clear()
     this.running = false
@@ -489,6 +528,7 @@ export class OpenCodeEngine implements Engine {
       /* Snapshot support is optional for the workspace. */
     }
     if (this.session === sessionID) {
+      this.forms.clear()
       this.emit({ type: 'changes', files: changes })
       this.pending.clear()
       this.proposals.clear()
@@ -523,6 +563,23 @@ export class OpenCodeEngine implements Engine {
     if (!sessionID) throw Error('Expired permission')
     await this.sdk.permission.reply({ sessionID, requestID, decision: allow ? 'once' : 'reject' })
   }
+  async answer(id: string, values?: Answer[]) {
+    const form = this.forms.get(id)
+    if (!form || !this.running) return
+    const args = { sessionID: form.sessionID, formID: id }
+    try {
+      if (values) await this.sdk.session.form.reply({ ...args, answer: form.encode(values) })
+      else await this.sdk.session.form.cancel(args)
+      if (this.forms.delete(id)) this.emit({ type: 'answered', id })
+    } catch {
+      if (this.forms.has(id))
+        throw Error(
+          this.current?.language === 'es'
+            ? 'Revisa la respuesta e inténtalo de nuevo.'
+            : 'Check your answer and try again.',
+        )
+    }
+  }
   async cancel() {
     if (this.session && this.running) await this.sdk.sessions.interrupt({ sessionID: this.session })
   }
@@ -533,6 +590,7 @@ export class OpenCodeEngine implements Engine {
     this.proposals.clear()
     this.applied.clear()
     this.children.clear()
+    this.forms.clear()
     this.pending.clear()
   }
   async close() {

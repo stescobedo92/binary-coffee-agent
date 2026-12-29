@@ -1,5 +1,5 @@
 import { identity } from '../core/identity'
-import { keyOf, type Agent, type Language, type Mode, type Task } from '../core/engine'
+import { keyOf, type Agent, type Language, type Mode, type Task, type Todo } from '../core/engine'
 import { hasChatGPT, type State, type Turn } from '../core/session'
 import { title, type TabAction, type Tabs } from '../core/workspace'
 import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
@@ -64,9 +64,28 @@ export function waitingForApproval(s: State, task: Task) {
   )
 }
 export function taskStatus(s: State, task: Task) {
+  const t = tr(s)
+  if (task.status === 'failed' && task.issue)
+    return {
+      quota: t('Cuota agotada', 'Quota exceeded'),
+      auth: t('Requiere acceso', 'Sign in required'),
+      rejected: t('Rechazada', 'Rejected'),
+      timeout: t('Tiempo agotado', 'Timed out'),
+    }[task.issue]
   return waitingForApproval(s, task)
     ? tr(s)('Esperando permiso', 'Waiting for approval')
     : statusLabel(s, task.status)
+}
+export const todoMark = { pending: '○', in_progress: '◉', completed: '✓', cancelled: '–' }
+export function todoCount(items: Todo[]) {
+  return (
+    items.filter((x) => x.status === 'completed').length +
+    '/' +
+    items.filter((x) => x.status !== 'cancelled').length
+  )
+}
+export function activityModel(turn: Turn) {
+  return turn.mode === 'agent' || (!turn.mode && turn.tasks.length > 0)
 }
 export function taskTime(task: Task, now = Date.now()) {
   const elapsed =
@@ -98,13 +117,15 @@ export function activity(s: State, now = Date.now()) {
   const running = tasks.find((x) => x.status === 'running')
   const label = s.permissions.length
     ? t('Esperando permiso', 'Waiting for approval')
-    : running
-      ? t('Ejecutando', 'Running')
-      : s.thinking
-        ? t('Pensando', 'Thinking')
-        : turn?.text
-          ? t('Escribiendo', 'Writing')
-          : t('Preparando', 'Brewing')
+    : s.questions.length
+      ? t('Esperando tu respuesta', 'Waiting for your answer')
+      : running
+        ? t('Ejecutando', 'Running')
+        : s.thinking
+          ? t('Pensando', 'Thinking')
+          : turn?.text
+            ? t('Escribiendo', 'Writing')
+            : t('Preparando', 'Brewing')
   const info = [
     running && taskName(running),
     tasks.length ? tasks.filter((x) => x.status !== 'running').length + '/' + tasks.length : '',

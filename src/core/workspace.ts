@@ -131,15 +131,16 @@ export class Workspace {
           pulls: entry.references.map((number) => ({ number, checks: this.checks.get(number) })),
           title: history[0]?.prompt.replace(/\s+/g, ' ').slice(0, 90) ?? '',
           model,
-          status: permissions.length
-            ? 'permission'
-            : busy
-              ? 'busy'
-              : error
-                ? 'error'
-                : entry.unread
-                  ? 'unread'
-                  : 'idle',
+          status:
+            permissions.length || entry.session.state.questions.length
+              ? 'permission'
+              : busy
+                ? 'busy'
+                : error
+                  ? 'error'
+                  : entry.unread
+                    ? 'unread'
+                    : 'idle',
         }
       }),
     }
@@ -297,7 +298,6 @@ export class Workspace {
           previous.lang,
           previous.model ? keyOf(previous.model) : undefined,
         )
-        next.state.mode = previous.mode
         next.state.agent = previous.agent
         await this.focus(this.add(next))
         break

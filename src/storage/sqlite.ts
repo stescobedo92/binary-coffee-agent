@@ -17,11 +17,13 @@ const task = z.object({
   status: z.enum(['running', 'done', 'failed']),
   server: label.optional(),
   detail: label.optional(),
+  issue: z.enum(['quota', 'auth', 'rejected', 'timeout']).optional(),
   elapsedMs: z.number().nonnegative().optional(),
   offset: z.number().int().nonnegative().optional(),
 })
 const turn = z.object({
   prompt: label,
+  mode: z.enum(['ask', 'plan', 'agent']).optional(),
   agent: label,
   model,
   text: label,
@@ -41,6 +43,11 @@ const conversation = z.object({
   mode: z.enum(['ask', 'plan', 'agent']),
   tokens: z.number().nonnegative(),
   history: z.array(turn),
+  todos: z
+    .array(
+      z.object({ content: label, status: z.enum(['pending', 'in_progress', 'completed', 'cancelled']) }),
+    )
+    .optional(),
   changes: z.array(file),
   draft: label,
   interrupted: z.boolean(),

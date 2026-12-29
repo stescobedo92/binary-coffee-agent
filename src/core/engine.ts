@@ -43,7 +43,22 @@ export type Task = {
   startedAt?: number
   elapsedMs?: number
   offset?: number
+  issue?: 'quota' | 'auth' | 'rejected' | 'timeout'
 }
+export type Todo = { content: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled' }
+export type Question = {
+  id: string
+  title: string
+  fields: {
+    title: string
+    description: string
+    options: { label: string; description: string }[]
+    multiple: boolean
+    custom: boolean
+    required: boolean
+  }[]
+}
+export type Answer = { choices: number[]; text?: string }
 export type Prompt = {
   text: string
   mode: Mode
@@ -60,6 +75,9 @@ export type EngineEvent =
   | { type: 'catalog'; catalog: Catalog }
   | { type: 'delta'; text: string }
   | { type: 'task'; task: Task }
+  | { type: 'todos'; items: Todo[] }
+  | { type: 'question'; question: Question }
+  | { type: 'answered'; id: string }
   | { type: 'usage'; tokens: number; output?: number }
   | { type: 'thinking'; active: boolean }
   | { type: 'permission'; request: Permission }
@@ -79,6 +97,7 @@ export interface Engine {
   cancelAuth?(): Promise<void>
   send(prompt: Prompt): Promise<void>
   reply(id: string, allowOnce: boolean): Promise<void>
+  answer?(id: string, answers?: Answer[]): Promise<void>
   cancel(): Promise<void>
   reset(): Promise<void>
   close(): Promise<void>

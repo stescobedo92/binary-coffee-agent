@@ -2,6 +2,7 @@ import type { Client } from '../core/application'
 import { lines, splitRows, type SplitLine } from './diff'
 import { clipboardFor } from './clipboard'
 import type { Turn } from '../core/session'
+import type { Answer, Question } from '../core/engine'
 import { localizedView } from '../engines/demo'
 import { grouped, groupLabel, ago, checkLabel, type Group as SessionGroup } from '../core/review'
 import { markdown, type Block, type Run } from './markdown'
@@ -31,6 +32,9 @@ import {
   modeName,
   taskName,
   taskStatus,
+  todoMark,
+  todoCount,
+  activityModel,
   waitingForApproval,
   taskTime,
   turnParts,
@@ -163,6 +167,8 @@ export function Terminal(props: {
   const turn = () => s().history.at(-1)
   const tasks = () => turn()?.tasks ?? []
   const permission = () => s().permissions[0]
+  const question = () => (permission() ? undefined : s().questions[0])
+  let settleQuestion: ((skip: boolean) => void) | undefined
   const tabCount = () => Math.max(1, Math.floor((width() - (sidebar() ? sideWidth() : 0) - 9) / 24))
   const visibleTabs = () => {
     const ids = s().open
@@ -346,6 +352,11 @@ export function Terminal(props: {
         e.preventDefault()
         void send({ type: 'reply', id: request.id, allow: key === 'return' })
       }
+    } else if (question() && !view()) {
+      if (key === 'escape' || (key === 'return' && e.ctrl)) {
+        e.preventDefault()
+        settleQuestion?.(key === 'escape')
+      }
     } else if (view()) {
       if (key === 'escape') {
         if (view() === 'connect' && s().authBusy) void send({ type: 'cancelAuth' })
@@ -481,40 +492,154 @@ export function Terminal(props: {
       </box>
     )
   }
+  function AgentQuestion(p: { form: Question }) {
+    const form = p.form
+    const [answers, setAnswers] = createSignal<Answer[]>(form.fields.map(() => ({ choices: [] })))
+    const [missing, setMissing] = createSignal(false)
+    const change = (index: number, answer: Answer) =>
+      setAnswers((values) => values.map((v, i) => (i === index ? answer : v)))
+    const settle = (skip: boolean) => {
+      if (
+        !skip &&
+        form.fields.some(
+          (f, i) => f.required && !answers()[i]?.choices.length && !answers()[i]?.text?.trim(),
+        )
+      ) {
+        setMissing(true)
+        return
+      }
+      void send({ type: 'answer', id: form.id, answers: skip ? undefined : answers() })
+    }
+    settleQuestion = settle
+    onCleanup(() => {
+      if (settleQuestion === settle) settleQuestion = undefined
+    })
+    return (
+      <box flexShrink={0} paddingX={1} backgroundColor={theme().panel}>
+        <text fg={theme().green}>{form.title}</text>
+        <scrollbox maxHeight={Math.max(3, Math.floor(height() * 0.3))} scrollX={false}>
+          <For each={form.fields}>
+            {(f, i) => {
+              const answer = () => answers()[i()]!
+              const toggle = (j: number) => {
+                const a = answer()
+                change(
+                  i(),
+                  f.multiple
+                    ? {
+                        ...a,
+                        choices: a.choices.includes(j)
+                          ? a.choices.filter((n) => n !== j)
+                          : [...a.choices, j],
+                      }
+                    : { choices: [j] },
+                )
+              }
+              return (
+                <box>
+                  <text fg={theme().fg}>{[f.title, f.description].filter(Boolean).join(' · ')}</text>
+                  <For each={f.options}>
+                    {(opt, j) => (
+                      <text
+                        fg={answer().choices.includes(j()) ? theme().green : theme().dim}
+                        onMouseDown={() => toggle(j())}
+                      >
+                        {(answer().choices.includes(j()) ? '◉ ' : '○ ') +
+                          opt.label +
+                          (opt.description ? ' · ' + opt.description : '')}
+                      </text>
+                    )}
+                  </For>
+                  <Show when={f.custom}>
+                    <input
+                      value={answer().text ?? ''}
+                      focused={form.fields.length === 1 && !view()}
+                      onInput={(text) =>
+                        change(i(), { choices: f.multiple ? answer().choices : [], text })
+                      }
+                      placeholder={t('Escribe tu respuesta', 'Type your answer')}
+                      focusedTextColor={theme().fg}
+                      cursorColor={theme().green}
+                    />
+                  </Show>
+                </box>
+              )
+            }}
+          </For>
+        </scrollbox>
+        <box flexDirection="row" gap={2}>
+          <text fg={theme().green} onMouseDown={() => settle(false)}>
+            {t('Responder', 'Answer') + ' · Ctrl ↵'}
+          </text>
+          <text fg={theme().dim} onMouseDown={() => settle(true)}>
+            {t('Cancelar turno', 'Cancel turn') + ' · Esc'}
+          </text>
+          <Show when={missing()}>
+            <text fg={theme().minus}>{t('Faltan respuestas', 'Missing answers')}</text>
+          </Show>
+        </box>
+      </box>
+    )
+  }
   function Answer(p: { item: Turn }) {
     const [raw, setRaw] = createSignal(false)
     const text = () => {
       s()
       return p.item.text
     }
+    const inActivity = () => {
+      s()
+      return activityModel(p.item)
+    }
+    const metadata = () => (
+      <>
+        <Icon id={p.item.model.icon} />
+        <text fg={theme().dim}>
+          {p.item.model.id +
+            ((s(), p.item.elapsedMs ?? 0) >= 1000 ? ' · ' + duration(p.item.elapsedMs!) : '') +
+            (p.item.outputTokens ? ' · ↓ ' + short(p.item.outputTokens) + ' tokens' : '')}
+        </text>
+      </>
+    )
     return (
       <box>
         <box flexDirection="row" gap={1}>
           <text fg={theme().fg}>●</text>
           <box flexGrow={1} minWidth={0} gap={spacious() ? 1 : 0}>
+            <Show when={inActivity() && (raw() || !p.item.tasks.length)}>
+              <box flexDirection="row" gap={1}>
+                {metadata()}
+              </box>
+            </Show>
             <Show when={!raw()} fallback={<text fg={theme().fg}>{text()}</text>}>
               <For each={(s(), turnParts(p.item))}>
                 {(part) =>
                   typeof part === 'string' ? (
                     <Markdown blocks={markdown(part)} />
                   ) : (
-                    <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
-                      <For each={part}>
-                        {(task) => (
-                          <text fg={theme().dim}>
-                            <span
-                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
-                            >
-                              {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
-                            </span>
-                            <span style={{ fg: theme().fg }}>{taskName(task)}</span>
-                            {[task.detail, taskStatus(s(), task), taskTime(task)]
-                              .filter(Boolean)
-                              .map((v) => ' · ' + v)
-                              .join('')}
-                          </text>
-                        )}
-                      </For>
+                    <box>
+                      <box flexDirection="row" gap={1}>
+                        <text fg={theme().dim}>{t('Actividad', 'Activity') + ' · ' + part.length}</text>
+                        <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
+                      </box>
+                      <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
+                        <For each={part}>
+                          {(task) => (
+                            <text fg={theme().dim}>
+                              <span
+                                style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                              >
+                                {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
+                              </span>
+                              <span style={{ fg: theme().fg }}>{taskName(task)}</span>
+                              {[task.detail, taskStatus(s(), task), taskTime(task)]
+                                .filter(Boolean)
+                                .map((v) => ' · ' + v)
+                                .join('')}
+                            </text>
+                          )}
+                        </For>
+                      </box>
                     </box>
                   )
                 }
@@ -527,11 +652,7 @@ export function Terminal(props: {
               <text fg={theme().dim}>{t('Interrumpido', 'Interrupted')}</text>
             </Show>
             <box flexDirection="row" alignItems="center" gap={1}>
-              <Icon id={p.item.model.icon} />
-              <text fg={theme().dim}>
-                {p.item.model.id +
-                  ((s(), p.item.elapsedMs ?? 0) >= 1000 ? ' · ' + duration(p.item.elapsedMs!) : '')}
-              </text>
+              <Show when={!inActivity()}>{metadata()}</Show>
               <box flexGrow={1} />
               <Show when={!!text()}>
                 <Actions source={text()} raw={raw()} toggle={() => setRaw(!raw())} />
@@ -946,6 +1067,9 @@ export function Terminal(props: {
                 )}
               </Show>
             </scrollbox>
+            <Show when={question()?.id} keyed>
+              {(_id) => <AgentQuestion form={question()!} />}
+            </Show>
             <Show when={s().busy}>
               <Progress />
             </Show>
@@ -1087,21 +1211,18 @@ export function Terminal(props: {
                       (s().model?.context ? short(s().model!.context) : '—') +
                       ' tokens'}
                   </text>
-                  <Group
-                    title={t('Tareas', 'Tasks')}
-                    count={tasks().filter((x) => x.status === 'done').length + '/' + tasks().length}
-                  />
-                  <Show when={tasks().length > 0}>
-                    <scrollbox height={Math.min(5, tasks().length)} scrollX={false} flexShrink={0}>
-                      <For each={tasks().map((task) => ({ ...task }))}>
+                  <Group title={t('Tareas', 'Tasks')} count={todoCount(s().todos)} />
+                  <Show when={s().todos.length > 0}>
+                    <scrollbox height={Math.min(5, s().todos.length)} scrollX={false} flexShrink={0}>
+                      <For each={s().todos}>
                         {(task) => (
                           <text fg={theme().fg}>
                             <span
-                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                              style={{ fg: task.status === 'cancelled' ? theme().dim : theme().green }}
                             >
-                              {{ done: '✓', running: '◉', failed: '×' }[task.status] + '  '}
+                              {todoMark[task.status] + '  '}
                             </span>
-                            {taskName(task)}
+                            {task.content}
                           </text>
                         )}
                       </For>

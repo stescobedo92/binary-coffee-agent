@@ -33,6 +33,23 @@ await Bun.write(target, 'one\n')
 let edit = false
 let brew = false
 let brewResult = false
+let nextTool: { name: string; args: object } | undefined
+const questionTool = {
+  name: 'question',
+  args: {
+    questions: [
+      {
+        header: 'Choose',
+        question: 'Which coffee?',
+        options: [
+          { label: 'Espresso', description: 'Short' },
+          { label: 'Latte', description: 'Milk' },
+        ],
+      },
+    ],
+  },
+}
+let askedInUI = false
 let language = ''
 let mcpName: string | undefined
 const server = Bun.serve({
@@ -52,6 +69,10 @@ const server = Bun.serve({
       priorContextSeen = true
     requests.push(model)
     const body = JSON.stringify(messages)
+    if (!askedInUI && body.includes('Pregunta de interfaz')) {
+      askedInUI = true
+      nextTool = questionTool
+    }
     if (body.includes('espresso-ready-CostaRica')) brewResult = true
     if (body.includes('explanations in Spanish')) language = 'es'
     if (body.includes('explanations in English')) language = 'en'
@@ -75,11 +96,17 @@ const server = Bun.serve({
           content: 'El servidor de prueba confirmó el espresso de Costa Rica.',
         }) + chunk({}, 'stop')
     if (
-      (edit ||
+      (nextTool ||
+        edit ||
         (brew && mcpName && (body.includes('Brew a coffee') || body.includes('Espresso de prueba')))) &&
       tools?.length
     ) {
-      const invoke = brew
+      const call =
+        nextTool ??
+        (brew
+          ? { name: mcpName, args: {} }
+          : { name: 'edit', args: { path: target, oldString: 'one', newString: 'two' } })
+      nextTool = undefined
       edit = false
       brew = false
       result =
@@ -91,10 +118,8 @@ const server = Bun.serve({
               id: 'call_' + requests.length,
               type: 'function',
               function: {
-                name: invoke ? mcpName : 'edit',
-                arguments: invoke
-                  ? '{}'
-                  : JSON.stringify({ path: target, oldString: 'one', newString: 'two' }),
+                name: call.name,
+                arguments: JSON.stringify(call.args),
               },
             },
           ],
@@ -261,6 +286,46 @@ try {
   if (process.argv.includes('--ui')) await exerciseAgentUI()
   assert.equal(tool?.status, 'done')
   assert.ok((tool?.elapsedMs ?? -1) >= 0)
+  assert.deepEqual(app.state.todos, [])
+  const todo = { content: 'Check coffee', status: 'in_progress', priority: 'high' }
+  for (const allow of [false, true]) {
+    nextTool = { name: 'todowrite', args: { todos: [todo] } }
+    await app.dispatch({ type: 'send', text: 'Plan coffee' })
+    await until(() => !!app.state.permissions.length || !app.state.busy)
+    const request = app.state.permissions[0]
+    assert.equal(request?.action, 'todowrite')
+    assert.deepEqual(app.state.todos, [])
+    await app.dispatch({ type: 'reply', id: request!.id, allow })
+    await until(() => !app.state.busy)
+    assert.deepEqual(app.state.todos, allow ? [{ content: todo.content, status: todo.status }] : [])
+  }
+  for (const cancel of [false, true]) {
+    nextTool = questionTool
+    await app.dispatch({ type: 'send', text: 'Ask about coffee' })
+    await until(() => !!app.state.questions.length || !!app.state.permissions.length || !app.state.busy)
+    const request = app.state.permissions[0]
+    if (request) {
+      assert.equal(request.action, 'question')
+      await app.dispatch({ type: 'reply', id: request.id, allow: true })
+      await until(() => !!app.state.questions.length || !app.state.busy)
+    }
+    const question = app.state.questions[0]
+    assert(question, 'expected a question')
+    assert.equal(question.fields[0]?.options[1]?.label, 'Latte')
+    assert(!('questions' in app.snapshot('1', false)))
+    await app.dispatch({ type: 'answer', id: 'stale', answers: [{ choices: [0] }] })
+    assert(app.state.busy)
+    await app.dispatch({
+      type: 'answer',
+      id: question.id,
+      answers: cancel ? undefined : [{ choices: [1] }],
+    })
+    await until(() => !app.state.busy)
+    assert.equal(app.state.questions.length, 0)
+    assert.equal(!!app.state.history.at(-1)?.interrupted, cancel)
+    if (!cancel) assert.equal(app.state.history.at(-1)?.tasks[0]?.status, 'done')
+  }
+  console.log('OK · todowrite approval, question reply and explicit turn cancellation')
   console.log(
     'OK · local stdio MCP call and result · permission · Spanish and English session instructions',
   )

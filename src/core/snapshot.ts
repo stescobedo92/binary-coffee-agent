@@ -1,4 +1,4 @@
-import type { Agent, Change, Language, Mode, Model } from './engine'
+import type { Agent, Change, Language, Mode, Model, Todo } from './engine'
 import type { Turn } from './session'
 
 // This allowlist intentionally excludes credentials, live permission requests,
@@ -13,6 +13,7 @@ export interface SavedSession {
   mode: Mode
   tokens: number
   history: Turn[]
+  todos?: Todo[]
   changes: Change[]
   draft: string
   interrupted: boolean

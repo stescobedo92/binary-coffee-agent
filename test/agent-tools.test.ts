@@ -1,0 +1,53 @@
+import { test, expect } from 'bun:test'
+import { failureKind, questionForm, readTodos } from '../src/engines/agent-tools'
+import { validAction } from '../src/web/server'
+import { context7Access, mcpServers } from '../src/engines/mcp'
+import { todoCount } from '../src/ui/menu'
+
+test('task progress counts approved work and omits cancelled items', () => {
+  const items = readTodos([
+    { content: 'review', status: 'completed' },
+    { content: 'release', status: 'in_progress' },
+    { content: 'old', status: 'cancelled' },
+  ])!
+  expect(todoCount(items)).toBe('1/2')
+  expect(readTodos([{ name: 'read', status: 'done' }])).toBeUndefined()
+  expect(readTodos([])).toEqual([])
+  expect(failureKind("You've reached Context7's anonymous limit")).toBe('quota')
+  expect(failureKind('HTTP 401')).toBe('auth')
+  expect(failureKind('rejected by user')).toBe('rejected')
+})
+test('SDK form values stay on the engine side and answers use offered indices', () => {
+  const option = { label: 'Product', value: 'internal-value' }
+  const request = questionForm({
+    id: 'f',
+    sessionID: 's',
+    title: 'Questions',
+    fields: [
+      { key: 'first', type: 'string', options: [option] },
+      { key: 'next', type: 'multiselect', options: [option], custom: true },
+    ],
+  })!
+  expect(JSON.stringify(request.question)).not.toContain('internal-value')
+  const answers = [{ choices: [0] }, { choices: [0], text: 'Other' }]
+  expect(request.encode(answers)).toEqual({ first: 'internal-value', next: ['internal-value', 'Other'] })
+  expect(() => request.encode([{ choices: [1] }, { choices: [0] }])).toThrow()
+  expect(() => request.encode([{ choices: [], text: 'made up' }, { choices: [0] }])).toThrow()
+  expect(validAction({ type: 'answer', id: 'f', answers })).toBe(true)
+  expect(validAction({ type: 'answer', id: 'f', answers: [{ choices: ['bad'] }] })).toBe(false)
+})
+test('personal Context7 access never replaces other origins or explicit credentials', async () => {
+  for (const server of [
+    { url: 'https://mcp.context7.com.example.test/mcp' },
+    { url: 'https://mcp.context7.com/mcp?other=1' },
+    { url: 'https://mcp.context7.com/mcp', headers: { CONTEXT7_API_KEY: 'explicit' } },
+    { url: 'https://mcp.context7.com/mcp', headers: { authorization: 'explicit' } },
+    { command: ['ctx'] },
+    { url: 'https://mcp.context7.com/mcp', disabled: true },
+  ]) {
+    const servers = mcpServers({ mcp: { context7: server } })
+    const initial = structuredClone(servers)
+    await context7Access(servers)
+    expect(servers).toEqual(initial)
+  }
+})

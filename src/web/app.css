@@ -519,6 +519,16 @@ main {
   cursor: pointer;
   width: fit-content;
 }
+#log .event summary .turn-heading {
+  display: inline-flex;
+  vertical-align: middle;
+  margin: 0 0 0 10px;
+  gap: 8px;
+}
+.event summary .turn-heading::before {
+  content: '·';
+  color: var(--quiet);
+}
 .event[open] {
   margin-bottom: 12px;
 }
@@ -794,6 +804,44 @@ main {
   display: flex;
   align-items: start;
   gap: 13px;
+}
+#questions {
+  max-height: min(40vh, 420px);
+  overflow: auto;
+  flex: none;
+  padding: 14px 18px;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  font-size: 14px;
+}
+#questions fieldset {
+  border: 0;
+  margin: 10px 0;
+  padding: 0;
+  min-width: 0;
+}
+#questions .missing legend {
+  color: var(--minus);
+}
+#questions label {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+#questions input {
+  accent-color: var(--accent);
+}
+#questions .custom-answer {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  color: var(--txt);
+  font: inherit;
 }
 #activity:not([hidden]) {
   display: flex;

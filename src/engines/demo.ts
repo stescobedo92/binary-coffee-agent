@@ -36,6 +36,7 @@ export function localizedView(view: ViewState): ViewState {
   }
   return {
     ...view,
+    todos: view.todos.map((item, i) => ({ ...item, content: language.tasks[i] ?? item.content })),
     sessions: view.sessions.map((s) => ({
       ...s,
       title: title(s.title),
@@ -103,6 +104,13 @@ export class DemoEngine implements Engine {
   }
   async send({ language }: Prompt) {
     this.emit({ type: 'delta', text: example[language].answer })
+    this.emit({
+      type: 'todos',
+      items: example[language].tasks.map((content, i) => ({
+        content,
+        status: i ? 'pending' : 'completed',
+      })),
+    })
     example[language].tasks.forEach((name, i) =>
       this.emit({ type: 'task', task: { id: String(i), name, status: i ? 'running' : 'done' } }),
     )
@@ -133,6 +141,13 @@ export class DemoEngine implements Engine {
   }
   async reply(id: string, allow: boolean) {
     this.emit({ type: 'resolved', id })
+    this.emit({
+      type: 'todos',
+      items: example.en.tasks.map((content, i) => ({
+        content,
+        status: allow || !i ? 'completed' : 'cancelled',
+      })),
+    })
     for (const index of ['1', '2'])
       this.emit({ type: 'task', task: { id: index, name: '', status: allow ? 'done' : 'failed' } })
     if (!allow) this.emit({ type: 'changes', files: [] })
