@@ -8,6 +8,7 @@ import {
   type Agent,
   type Catalog,
   type Change,
+  type Checkpoint,
   type AuthPrompt,
   type Connection,
   type Engine,
@@ -48,6 +49,7 @@ export interface Turn {
   text: string
   tasks: Task[]
   changes?: Change[]
+  checkpoints?: Checkpoint[]
   elapsedMs?: number
   timing?: Timing
   outputTokens?: number
@@ -57,7 +59,11 @@ export interface Turn {
 // every version on the turn that produced it, even after a later edit.
 function latestChanges(history: Turn[]) {
   const files = new Map<string, Change>()
-  for (const turn of history) for (const change of turn.changes ?? []) files.set(change.file, change)
+  for (const turn of history)
+    for (const change of turn.changes ?? []) {
+      const points = turn.checkpoints?.filter((p) => p.file === change.file.replaceAll('\\', '/'))
+      if (!points?.length || points.some((p) => !p.undone)) files.set(change.file, change)
+    }
   return [...files.values()]
 }
 
@@ -98,6 +104,7 @@ export const hasChatGPT = (s: Pick<State, 'connections'>) =>
   !s.connections.some((c) => c.active && c.provider === 'openai' && c.kind === 'key')
 
 export type Action =
+  | { type: 'restore'; id: string; confirmed: true }
   | { type: 'mcp'; server: string; connect: boolean }
   | { type: 'auth'; id: string; secret?: string }
   | { type: 'cancelAuth' }
@@ -126,6 +133,7 @@ export class Session {
   private resetInProgress = false
   private cancelling = false
   private closed = false
+  private inverses: Record<string, string> = {}
   private streamTimer?: ReturnType<typeof setTimeout>
   constructor(
     readonly engine: Engine,
@@ -160,6 +168,7 @@ export class Session {
       connections: [],
     }
     if (saved) {
+      this.inverses = saved.inverses ?? {}
       this.reference = saved.reference
       this.previousModel = saved.model
       this.preferred ??= saved.model && keyOf(saved.model)
@@ -209,6 +218,7 @@ export class Session {
       mode: executionMode(mode),
       tokens,
       history,
+      inverses: this.inverses,
       todos: this.state.todos,
       draft,
       images: this.state.images.length ? this.state.images : undefined,
@@ -370,6 +380,12 @@ export class Session {
         break
       case 'thinking':
         s.thinking = e.active
+        break
+      case 'checkpoint':
+        if (turn && s.busy) {
+          ;(turn.checkpoints ??= []).push(e.checkpoint)
+          this.inverses[e.checkpoint.id] = e.inverse
+        }
         break
       case 'changes':
         if (turn && s.busy && (e.files.length || turn.changes)) {
@@ -695,6 +711,23 @@ export class Session {
             }
             break
           }
+          case 'restore': {
+            const point = s.history.flatMap((t) => t.checkpoints ?? []).find((p) => p.id === action.id)
+            const inverse = this.inverses[action.id]
+            if (!action.confirmed || !point || point.undone || !inverse) return
+            if (!this.engine.restore?.(point, inverse)) {
+              s.error =
+                s.lang === 'es'
+                  ? 'No se restauró. Comprueba los cambios posteriores y la confianza del proyecto.'
+                  : 'Restore blocked. Check for later edits and project trust.'
+              break
+            }
+            point.undone = true
+            delete this.inverses[action.id]
+            s.changes = latestChanges(s.history)
+            s.error = undefined
+            break
+          }
           case 'reset':
             this.resetInProgress = true
             try {
@@ -716,6 +749,7 @@ export class Session {
               error: undefined,
             })
             this.reference = undefined
+            this.inverses = {}
             break
         }
       }

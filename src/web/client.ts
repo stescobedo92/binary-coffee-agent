@@ -139,7 +139,7 @@ function drawAuth() {
   const active = !!challenge && current === 'connect'
   credentials.hidden = !active
   dialog.querySelector<HTMLElement>('.d-footer')!.hidden = active
-  query.hidden = active || current === 'delete'
+  query.hidden = active || current === 'delete' || current === 'restore'
   el('options').hidden = active
   if (!active) {
     privateInput.value = ''
@@ -1623,6 +1623,12 @@ async function sync(action?: TabAction) {
       await saveDraft()
     const data = await transport.snapshot(rev, state?.active ?? '', action)
     if (!data || data.revision < rev) return
+    if (
+      action?.type === 'restore' &&
+      !data.state.error &&
+      data.state.history.some((t) => t.checkpoints?.some((p) => p.id === action.id && p.undone))
+    )
+      notify(t('Edición deshecha', 'Edit undone'), true)
     const upgrading = state && state.engine !== data.state.engine
     const first = !state || upgrading || !!state.startup
     const switched = state && state.active !== data.state.active
@@ -1817,6 +1823,14 @@ function list(reset = false) {
 }
 function choose(item: Choice | undefined) {
   if (!item || (item.toggle !== undefined && !item.action)) return
+  if (item.restore) {
+    deleteTarget = item.restore
+    current = 'restore'
+    query.value = ''
+    list(true)
+    el('options').querySelector('button')?.focus()
+    return
+  }
   if (item.action?.type === 'mcp') {
     el('hint').textContent = t('Actualizando…', 'Updating…')
     query.focus({ preventScroll: true })
@@ -2089,7 +2103,7 @@ document.addEventListener('keydown', (e) => {
       options.querySelector('.active')?.classList.remove('active')
       const row = options.querySelectorAll('.choice')[index]
       row?.classList.add('active')
-      if (current === 'delete') (row as HTMLButtonElement)?.focus()
+      if (current === 'delete' || current === 'restore') (row as HTMLButtonElement)?.focus()
       row?.scrollIntoView({ block: 'nearest' })
     } else if (key === 'Enter' && !(e.target instanceof HTMLButtonElement)) choose(choices()[index])
     else return

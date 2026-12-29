@@ -63,6 +63,17 @@ const turn = z.object({
     })
     .optional(),
   changes: z.array(file).optional(),
+  checkpoints: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        file: label,
+        before: z.string().nullable(),
+        after: z.string(),
+        undone: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   elapsedMs: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
   interrupted: z.boolean().optional(),
@@ -78,6 +89,7 @@ const conversation = z.object({
   mode: savedMode,
   tokens: z.number().nonnegative(),
   history: z.array(turn),
+  inverses: z.record(z.uuid(), z.string()).optional(),
   todos: z
     .array(
       z.object({ content: label, status: z.enum(['pending', 'in_progress', 'completed', 'cancelled']) }),

@@ -56,6 +56,13 @@ export type AuthPrompt = {
   instructions?: string
 }
 export type Change = { file: string; patch: string; additions: number; deletions: number }
+export type Checkpoint = {
+  id: string
+  file: string
+  before: string | null
+  after: string
+  undone?: boolean
+}
 export type Permission = {
   id: string
   action: string
@@ -118,6 +125,7 @@ export type EngineEvent =
   | { type: 'permission'; request: Permission }
   | { type: 'resolved'; id: string }
   | { type: 'changes'; files: Change[] }
+  | { type: 'checkpoint'; checkpoint: Checkpoint; inverse: string }
   | { type: 'finished'; error?: string; interrupted?: boolean }
 
 export type Emit = (event: EngineEvent) => void
@@ -126,6 +134,7 @@ export type Emit = (event: EngineEvent) => void
 export interface Engine {
   readonly name: string
   fork(): Engine
+  restore?(checkpoint: Checkpoint, inverse: string): boolean
   open(emit: Emit, reference?: string): Promise<void>
   connect?(id: string, secret?: string): Promise<void>
   setMcp?(server: string, connect: boolean): Promise<void>

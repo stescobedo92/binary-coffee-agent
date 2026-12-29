@@ -4,7 +4,7 @@ import { join } from 'node:path'
 // Only local relative resources from the built-in file tools qualify. A new
 // file may have missing parents. Existing symlinks, junctions and hard links
 // require manual review even when their names appear to be inside the project.
-function localPath(directory: string, resource: string, write: boolean) {
+export function localPath(directory: string, resource: string, write: boolean) {
   if (!resource || /[\x00-\x1f:*?"<>|]/.test(resource)) return false
   if (resource === '.') return !write
   const parts = resource.split(/[\\/]/)

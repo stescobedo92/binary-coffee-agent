@@ -321,6 +321,13 @@ export function Terminal(props: {
   function choose(i: number) {
     const item = options()[i]
     if (!item || (item.toggle !== undefined && !item.action)) return
+    if (item.restore) {
+      setDeleteTarget(item.restore)
+      search('')
+      select(0)
+      show('restore')
+      return
+    }
     if (item.action?.type === 'mcp') {
       select(i)
       void send(item.action)
@@ -1849,7 +1856,7 @@ export function Terminal(props: {
                 </box>
               }
             >
-              <Show when={view() !== 'delete'}>
+              <Show when={view() !== 'delete' && view() !== 'restore'}>
                 <input
                   focused
                   value={query()}

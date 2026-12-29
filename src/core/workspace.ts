@@ -367,6 +367,8 @@ export class Workspace {
   async dispatch(action: TabAction, source = this.active) {
     // Reject stale actions sent while a client is switching tabs.
     if (source !== this.active || this.closed) return
+    if (action.type === 'restore' && Array.from(this.entries.values()).some((e) => e.session.locked))
+      return
     switch (action.type) {
       case 'openProject':
       case 'activate':

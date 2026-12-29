@@ -19,6 +19,8 @@ import { Accounts } from './accounts'
 import { loadMcp } from './mcp'
 import { readTodos, failureKind, questionForm, shellFailure, toolChanges } from './agent-tools'
 import { autoEligible } from './auto'
+import { capture, confirmed, restoreFile } from '../storage/checkpoints'
+import type { Checkpoint } from '../core/engine'
 
 // The SDK prefixes exported tool names with the server ID. Longer IDs win
 // when two servers share a prefix, e.g. github and github_enterprise.
@@ -132,6 +134,12 @@ export class OpenCodeEngine implements Engine {
   private refreshPending = false
   private pending = new Map<string, string>()
   private proposals = new Map<string, Change[]>()
+  private captures = new Map<string, ReturnType<typeof capture>>()
+  restore(point: Checkpoint, inverse: string) {
+    return (
+      !!this.options.trustProject && !this.running && restoreFile(this.options.directory, point, inverse)
+    )
+  }
   private applied = new Map<string, Change>()
   private children = new Set<string>()
   private servers: string[] = []
@@ -305,6 +313,7 @@ export class OpenCodeEngine implements Engine {
       throw Error('Model unavailable')
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
+    this.captures.clear()
     this.running = true
     this.needsDiff = false
     this.preparing = true
@@ -431,6 +440,16 @@ export class OpenCodeEngine implements Engine {
         this.proposals.set(e.data.source.id, files)
       const pendingTask =
         e.data.source && sessionID === this.session ? this.tools.get(e.data.source.id) : undefined
+      if (
+        this.options.trustProject &&
+        action === 'edit' &&
+        files.length &&
+        e.data.source &&
+        pendingTask &&
+        !pendingTask.server &&
+        /^(edit|write|patch|apply_patch|multiedit)$/.test(pendingTask.name)
+      )
+        this.captures.set(e.data.source.id, capture(this.options.directory, files))
       const preview = pendingTask?.todos?.map((item) => '• ' + item.content).join('\n')
       const details = [
         note,
@@ -513,11 +532,14 @@ export class OpenCodeEngine implements Engine {
           const result = tool && !tool.server ? toolChanges(e.data.metadata?.files) : []
           const files = result.length ? result : this.proposals.get(e.data.id)
           if (files?.length) {
+            for (const point of confirmed(this.options.directory, this.captures.get(e.data.id) ?? []))
+              this.emit({ type: 'checkpoint', ...point })
             for (const file of files) this.applied.set(file.file, file)
             this.emit({ type: 'changes', files: [...this.applied.values()] })
           }
         }
         this.proposals.delete(e.data.id)
+        this.captures.delete(e.data.id)
         this.emit({
           type: 'task',
           task: {
@@ -552,6 +574,7 @@ export class OpenCodeEngine implements Engine {
   }
 
   private fail(error: unknown) {
+    this.captures.clear()
     this.forms.clear()
     this.pending.clear()
     this.proposals.clear()
@@ -575,6 +598,7 @@ export class OpenCodeEngine implements Engine {
       /* Snapshot support is optional for the workspace. */
     }
     if (this.session === sessionID) {
+      this.captures.clear()
       this.forms.clear()
       this.emit({ type: 'changes', files: changes })
       this.pending.clear()

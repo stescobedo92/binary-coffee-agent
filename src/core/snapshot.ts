@@ -15,6 +15,7 @@ export interface SavedSession {
   mode: Mode
   tokens: number
   history: Turn[]
+  inverses?: Record<string, string>
   todos?: Todo[]
   /** Legacy snapshots stored changes outside the conversation turns. */
   changes?: Change[]

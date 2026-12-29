@@ -66,6 +66,8 @@ export function validAction(value: unknown): value is TabAction {
       return typeof a.value === 'string' && ['ask', 'agent', 'auto', 'bypass'].includes(a.value)
     case 'delete':
       return typeof a.id === 'string' && /^[1-9]\d{0,14}$/.test(a.id) && a.confirmed === true
+    case 'restore':
+      return typeof a.id === 'string' && /^[0-9a-f-]{36}$/.test(a.id) && a.confirmed === true
     case 'select':
     case 'close':
       return typeof a.id === 'string'

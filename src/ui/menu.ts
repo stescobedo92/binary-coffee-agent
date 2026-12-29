@@ -285,6 +285,7 @@ export function subscriptionStatus(s: State) {
 const menus = [
   'commands',
   'timings',
+  'checkpoints',
   'models',
   'effort',
   'agents',
@@ -297,7 +298,7 @@ const menus = [
   'sessions',
   'repos',
 ] as const
-export type Menu = (typeof menus)[number] | 'delete'
+export type Menu = (typeof menus)[number] | 'delete' | 'restore'
 export const isMenu = (key: string): key is Menu => menus.some((name) => name === key)
 
 export interface Choice {
@@ -309,6 +310,7 @@ export interface Choice {
   action?: TabAction
   insert?: string
   copyPath?: string
+  restore?: string
   toggle?: boolean
   methods?: Connection[]
 }
@@ -377,6 +379,8 @@ export function menu(
     repos: t('Repositorios y ramas', 'Repositories and branches'),
     commands: t('Comandos', 'Commands'),
     timings: t('Tiempos por turno', 'Turn timings'),
+    checkpoints: t('Puntos de restauración', 'Checkpoints'),
+    restore: t('¿Deshacer esta edición?', 'Undo this edit?'),
     models: t('Modelos', 'Models'),
     effort: t('Esfuerzo del modelo', 'Model effort'),
     agents: t('Agentes', 'Agents'),
@@ -402,6 +406,7 @@ export function menu(
         mode: t('Chat, Agente o Auto', 'Chat, Agent or Auto'),
         repos: titles.repos,
         timings: titles.timings,
+        checkpoints: titles.checkpoints,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -419,6 +424,49 @@ export function menu(
           action: { type: 'mode', value: mode },
         })
       break
+    case 'checkpoints': {
+      const locked = s.sessions?.some((x) => x.locked)
+      hint = locked
+        ? t('Espera a que terminen las tareas.', 'Wait for running tasks to finish.')
+        : t(
+            'Selecciona una edición para deshacerla. Se protegen las ediciones posteriores.',
+            'Choose an edit to undo. Later edits are protected.',
+          )
+      for (const turn of [...s.history].reverse()) {
+        for (const point of [...(turn.checkpoints ?? [])].reverse()) {
+          choices.push({
+            name: point.file,
+            note:
+              (point.undone
+                ? t('Restaurado', 'Restored')
+                : point.before === null
+                  ? t('Creación', 'Created')
+                  : t('Edición', 'Edited')) +
+              ' · ' +
+              turn.prompt.slice(0, 60),
+            restore: point.undone || locked ? undefined : point.id,
+          })
+        }
+      }
+      if (!choices.length)
+        hint = t('Sin ediciones verificadas en esta sesión.', 'No verified edits in this session.')
+      break
+    }
+    case 'restore': {
+      const point = s.history.flatMap((x) => x.checkpoints ?? []).find((x) => x.id === target)
+      choices.push({ name: t('Cancelar', 'Cancel') })
+      if (!point || point.undone) break
+      hint = point.file
+      choices.push({
+        name:
+          point.before === null
+            ? t('Eliminar archivo creado', 'Remove created file')
+            : t('Restaurar versión anterior', 'Restore previous version'),
+        note: t('Solo si el contenido sigue intacto.', 'Only if the contents still match.'),
+        action: { type: 'restore', id: point.id, confirmed: true },
+      })
+      break
+    }
     case 'timings': {
       const format = (ms: number) =>
         ms < 1000 ? Math.round(ms) + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + 's' : duration(ms)
