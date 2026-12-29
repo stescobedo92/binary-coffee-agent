@@ -1,4 +1,4 @@
-# Binary Coffee CLI · bncf
+# Binary Coffee Agent
 
 Asistente de programación para terminal con interfaz bilingüe, sesiones en pestañas y un motor intercambiable. Esta versión incluye el adaptador de OpenCode y una demo independiente.
 
