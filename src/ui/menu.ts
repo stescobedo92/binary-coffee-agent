@@ -314,8 +314,27 @@ export function subscriptionStatus(s: State) {
 export type Menu = (typeof menus)[number] | 'delete' | 'restore'
 export const isMenu = (key: string): key is Menu => menus.some((name) => name === key)
 
+export function welcomeTools(t: ReturnType<typeof tr>) {
+  return [
+    ['models', 'icon-custom', t('Modelos', 'Models'), '⬡'],
+    ['connect', 'connect-tool', t('Conexiones', 'Connections'), '⚯'],
+    ['agents', 'agent-tool', t('Agentes', 'Agents'), '♙'],
+    ['skills', 'skill-tool', t('Habilidades', 'Skills'), '✧'],
+    ['mcp', 'mcp-tool', 'Model Context Protocol', '⚙'],
+  ] as const
+}
+
 export function panelTitles(t: ReturnType<typeof tr>) {
   return {
+    explorer: t('Explorador de archivos', 'File explorer'),
+    editor: t('Editor de código', 'Code editor'),
+    issues: t('Tareas externas', 'Issue tracker'),
+    impact: t('Análisis de impacto', 'Impact analysis'),
+    usage: t('Consumo y costes', 'Usage and costs'),
+    notifications: t('Notificaciones de escritorio', 'Desktop notifications'),
+    workspace: t('Espacio multirrepositorio', 'Multi-repository workspace'),
+    docs: t('Generar documentación', 'Generate documentation'),
+    visual: t('Regresión visual', 'Visual regression'),
     github: t('GitHub y conflictos', 'GitHub and conflicts'),
     memory: t('Memoria del proyecto', 'Project memory'),
     terminal: t('Terminal de la sesión', 'Session terminal'),
@@ -491,6 +510,15 @@ export function menu(
     case 'fallback':
       hint = continuityMenu(s, view, choices)
       break
+    case 'explorer':
+    case 'editor':
+    case 'impact':
+    case 'issues':
+    case 'usage':
+    case 'notifications':
+    case 'workspace':
+    case 'docs':
+    case 'visual':
     case 'github':
     case 'preview':
       hint = t('Abre la vista gráfica o bncf --web.', 'Open the graphical view or bncf --web.')

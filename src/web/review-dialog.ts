@@ -1,3 +1,4 @@
+import { reviewExcerpt } from '../core/continuity'
 import type { TabAction, ViewState } from '../core/workspace'
 import { button, element, row, type Translate } from './desk-dom'
 
@@ -39,6 +40,15 @@ export function reviewDialog(
     const controls = new Map<number, HTMLInputElement>()
     const all = button(t('Conservar todo', 'Keep all'), () => set(true))
     const none = button(t('Rechazar todo', 'Reject all'), () => set(false), 'neg')
+    const result = element('pre', 'edit-lines edit-preview')
+    result.hidden = true
+    const previewButton = button(t('Vista previa de bloques', 'Preview hunks'), () => {
+      result.hidden = !result.hidden
+      list.hidden = !result.hidden
+      previewButton.setAttribute('aria-pressed', String(!result.hidden))
+      update()
+    })
+    previewButton.setAttribute('aria-pressed', 'false')
     const saveLabel = t('Guardar selección', 'Save selection')
     const save = button(saveLabel, () => void submit(), 'primary')
     let confirmed = false
@@ -54,6 +64,10 @@ export function reviewDialog(
         kept += n
       }
       count.textContent = kept + '/' + preview!.count + t(' seleccionadas', ' selected')
+      if (!result.hidden)
+        result.textContent =
+          reviewExcerpt(preview!.lines, (id) => controls.get(id)!.checked) ||
+          t('Sin líneas en estos bloques', 'No lines in these hunks')
     }
     function set(value: boolean, inputs: Iterable<HTMLInputElement> = controls.values()) {
       for (const input of inputs) input.checked = value
@@ -112,8 +126,9 @@ export function reviewDialog(
     dialog.replaceChildren(
       head,
       text,
-      row(all, none),
+      row(all, none, previewButton),
       list,
+      result,
       row(count, button(t('Cancelar', 'Cancel'), close), save),
     )
     dialog.showModal()

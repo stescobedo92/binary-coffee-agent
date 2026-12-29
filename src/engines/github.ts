@@ -1,4 +1,4 @@
-import { git } from '../storage/project'
+import { git, githubEnv } from '../storage/project'
 import type { Checks, ReviewSource } from '../core/review'
 
 import { githubRepo } from '../core/git'
@@ -60,7 +60,7 @@ export function githubReviews(directory: string): ReviewSource | undefined {
           stdin: 'ignore',
           stdout: 'pipe',
           stderr: 'ignore',
-          env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+          env: githubEnv(),
           signal,
           timeout: 8000,
         },

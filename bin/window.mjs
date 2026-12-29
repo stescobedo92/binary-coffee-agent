@@ -22,6 +22,7 @@ export async function openWindow({ url, motion }, child) {
       document.addEventListener('keydown', (e) => {
         if (!e.ctrlKey || e.key.toLowerCase() !== 'c' || window.getSelection()?.toString()) return
         const element = document.activeElement
+        if (element?.closest('.shell-terminal')) return
         if (
           (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) &&
           element.selectionStart !== element.selectionEnd

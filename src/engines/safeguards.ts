@@ -72,6 +72,28 @@ export function matchingRule(
   return rule(action === 'edit' ? 'edit' : 'read', tool.name + ' · ' + dir + '/*', dir)
 }
 
+// Failed tests often differ only in the runner's timing footer. Preserve
+// meaningful values (counts, exit codes, paths) and all successful output.
+export function outcomeFingerprint(
+  output: string | readonly { type: string; text?: unknown }[],
+  failed: boolean,
+  exit?: number,
+) {
+  if (!failed) return fingerprint(output)
+  const normalize = (text: string) =>
+    safeText(text).replace(
+      /\b(duration_ms|elapsed|duration)([ \t]*[:=]?[ \t]*)\d+(?:\.\d+)?(?:[ \t]*(?:ms|s|seconds?))?\b/gi,
+      '$1$2<time>',
+    )
+  const result =
+    typeof output === 'string'
+      ? normalize(output)
+      : output.map((part) =>
+          part.type === 'text' && typeof part.text === 'string' ? normalize(part.text) : part,
+        )
+  return fingerprint([exit, result])
+}
+
 // Match repeated results too: polling a process that actually advances is useful.
 // The result hashes and tool arguments never enter the saved conversation.
 export class LoopGuard {

@@ -1,17 +1,23 @@
-import {
-  categories,
-  panels,
-  builtin,
-  type Panel,
-  type ProjectOptions,
-  routeModel,
-} from '../core/project-tools'
+import { categories, builtin, type Panel, type ProjectOptions, routeModel } from '../core/project-tools'
 import { keyOf } from '../core/engine'
 import type { ViewState, TabAction } from '../core/workspace'
 import type { DeskRequest, DeskResult } from '../core/desk'
 import { panelTitles, duration } from '../ui/menu'
 import { repositoryPanel } from './repository-panel'
 import { previewPanel } from './preview-panel'
+import { deskTabs } from './desk-tabs'
+import { filePanel, type Files, type Send } from './file-panel'
+import { visualPanel, type Baseline } from './visual'
+import {
+  usagePanel,
+  issuePanel,
+  notificationsPanel,
+  workspacePanel,
+  docsPanel,
+  type PullDraft,
+} from './studio-panels'
+import { shellPanel } from './shell-panel'
+import type { StudioTransport, StudioResult } from '../storage/studio'
 
 import { type Translate, element, button, hint, field, row, card, confirmButton } from './desk-dom'
 export function projectDesk(
@@ -21,6 +27,7 @@ export function projectDesk(
   t: Translate,
   request: ((id: string, r: DeskRequest) => Promise<DeskResult>) | undefined,
   restore: () => void,
+  transport?: StudioTransport,
 ) {
   const dialog = element('dialog')
   dialog.id = 'desk'
@@ -36,8 +43,12 @@ export function projectDesk(
     title,
     button('Esc  ×', close),
   )
-  const nav = element('nav')
+  const { nav, select } = deskTabs(t, open)
+  const shells = shellPanel(transport, t)
+  const sessions = new Map<string, { files: Files; baseline?: Baseline; issue?: PullDraft }>()
   const content = element('div', 'desk-content')
+  content.id = 'desk-panel'
+  content.setAttribute('role', 'tabpanel')
   const message = element('div', 'desk-feedback')
   message.setAttribute('role', 'status')
   dialog.append(head, nav, content, message)
@@ -80,7 +91,7 @@ export function projectDesk(
       saving = false
     }
   }
-  function open(key: Panel) {
+  function open(key: Panel, dir?: string) {
     const s = state()
     const opts = s.options
     if (!opts || !request) return
@@ -89,14 +100,15 @@ export function projectDesk(
     update = undefined
     ok('')
     title.textContent = panelTitles(t)[key]
-    nav.replaceChildren(
-      ...panels.map((p) => {
-        const b = button('/' + p, () => open(p))
-        b.setAttribute('aria-pressed', String(p === key))
-        b.title = panelTitles(t)[p]
-        return b
-      }),
-    )
+    select(key)
+    content.setAttribute('aria-labelledby', 'tool-' + key)
+    dialog.dataset.tool = key
+    if (!sessions.has(source)) sessions.set(source, { files: { drafts: new Map(), dir: '' } })
+    const session = sessions.get(source)!
+    if (dir !== undefined) {
+      session.files.dir = dir
+      session.files.selected = undefined
+    }
     const body = element('div', 'desk-body')
     content.replaceChildren(body)
     content.scrollTop = 0
@@ -118,7 +130,44 @@ export function projectDesk(
       if (!dialog.open || source !== state().active || body.parentNode !== content) return
       return result
     }
-    if (key === 'github') return repositoryPanel(body, s, t, send, draft)
+    const studio: Send = async (r) => {
+      if (
+        !transport ||
+        source !== s.active ||
+        state().active !== source ||
+        !dialog.open ||
+        body.parentNode !== content
+      )
+        return
+      ok('')
+      const res = await transport(source, r).catch((): StudioResult => ({ error: 'unavailable' }))
+      if (!dialog.open || state().active !== s.active || body.parentNode !== content) return
+      if (res.error && r.action !== 'issues')
+        error(
+          res.error === 'changed'
+            ? t(
+                'Cambios simultáneos. Actualiza la vista antes de guardar.',
+                'Concurrent change. Refresh before saving.',
+              )
+            : t(
+                'Operación no disponible. Revisa el archivo y los permisos.',
+                'Operation unavailable. Check the file and permissions.',
+              ),
+        )
+      return res
+    }
+    if (key === 'explorer' || key === 'editor' || key === 'impact')
+      return filePanel(body, key, t, studio, draft, session.files, open)
+    if (key === 'visual')
+      return visualPanel(body, t, send, session.baseline, (b) => (session.baseline = b))
+    if (key === 'docs') return void docsPanel(body, t, studio)
+    if (key === 'notifications') return void notificationsPanel(body, t, studio)
+    if (key === 'usage') return void usagePanel(body, s, t, studio)
+    if (key === 'workspace')
+      return void workspacePanel(body, s, t, studio, (path) => open('explorer', path))
+    if (key === 'issues')
+      return issuePanel(body, s, t, studio, draft, (issue) => (session.issue = issue))
+    if (key === 'github') return repositoryPanel(body, s, t, send, draft, session.issue)
     if (key === 'preview') return previewPanel(body, t, send, draft)
     if (key === 'memory') {
       let index = -1
@@ -343,6 +392,27 @@ export function projectDesk(
       update()
     }
     if (key === 'terminal') {
+      body.append(
+        card(
+          row(
+            element('strong', '', s.path ?? s.workspace),
+            button(
+              t('Abrir terminal interactiva', 'Open interactive terminal'),
+              () => {
+                close()
+                shells.open(s)
+              },
+              'primary',
+            ),
+          ),
+          hint(
+            t(
+              'Ejecuta comandos con tu usuario del sistema. La terminal es independiente de los permisos del agente.',
+              'Run commands as your system user. This shell is independent of agent permissions.',
+            ),
+          ),
+        ),
+      )
       let signature = ''
       body.append(
         hint(
@@ -548,12 +618,14 @@ export function projectDesk(
   dialog.onclose = () => {
     update = undefined
     content.replaceChildren()
-    restore()
+    if (!document.activeElement?.closest('.shell-panel')) restore()
   }
   return {
     open,
     dialog,
     refresh: () => {
+      shells.refresh(state())
+      for (const id of sessions.keys()) if (!state().open.includes(id)) sessions.delete(id)
       if (!dialog.open) return
       if (source !== state().active || !state().options) close()
       else update?.()

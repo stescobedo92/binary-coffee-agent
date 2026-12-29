@@ -1,5 +1,5 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import type { SymbolResults, IndexHit } from '../core/continuity'
 import { safeText } from '../core/engine'
 import { localPath } from '../engines/auto'
@@ -56,6 +56,7 @@ async function list(root: string) {
 
 type Entry = {
   stamp: string
+  routes: string[]
   imports: string[]
   symbols: { name: string; kind: string; line: number }[]
   refs: Map<string, number>
@@ -64,10 +65,20 @@ function scan(text: string, stamp: string): Entry {
   const symbols: Entry['symbols'] = [],
     refs = new Map<string, number>(),
     deps = new Set<string>()
+  const routes = new Set<string>()
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!.trim().slice(0, 1200)
     if (!raw || /^(?:\/\/|#\s|\/\*|\*)/.test(raw)) continue
+    const route =
+      /(?:\b(?:app|router|server|api|fastify)\.|@\w+\.?|@|\bMap|\[Http)(get|post|put|patch|delete|options|head|route)\s*\(\s*['"]([/\w:{}.-]{1,180})['"]/i.exec(
+        raw,
+      )
+    if (route && routes.size < 80) {
+      const endpoint = route[1]!.toUpperCase() + ' ' + route[2]
+      if (!routes.has(endpoint)) symbols.push({ name: endpoint, kind: 'endpoint', line: i + 1 })
+      routes.add(endpoint)
+    }
     const dep =
       /(?:\bfrom\s+|\brequire\s*\(\s*|\bimport\s*(?:\(\s*)?)['"]([@a-zA-Z_./][\w@./:-]*)['"]/.exec(
         raw,
@@ -90,7 +101,7 @@ function scan(text: string, stamp: string): Entry {
       for (const token of line.match(/[a-zA-Z_$][\w$]{1,99}/g) ?? [])
         if (!refs.has(token)) refs.set(token, i + 1)
   }
-  return { stamp, imports: [...deps], refs, symbols }
+  return { stamp, imports: [...deps], refs, symbols, routes: [...routes] }
 }
 
 // Per-checkout, in memory and opt-in. Reuse unchanged parses on subsequent
@@ -131,11 +142,78 @@ export class CodeIndex {
     }
     this.entries = next
   }
-  async search(query: string): Promise<SymbolResults> {
+  private async refresh() {
     this.running ??= this.rebuild().finally(() => {
       this.running = undefined
     })
     await this.running
+  }
+  async graph() {
+    await this.refresh()
+    const stem = (f: string) => f.replace(/\.[^.\/]+$/, '').replace(/\/index$/, '')
+    const aliases = new Map<string, string>()
+    for (const key of this.entries.keys()) aliases.set(stem(key), key)
+    const nodes = Array.from(this.entries, ([file, entry]) => {
+      const dependencies = new Set<string>()
+      for (const dep of entry.imports) {
+        const resolved = dep.startsWith('.')
+          ? posix.join(posix.dirname(file), dep)
+          : dep.replaceAll('.', '/')
+        const match = this.entries.has(resolved)
+          ? resolved
+          : (aliases.get(resolved) ?? aliases.get(stem(resolved)))
+        if (match && match !== file) dependencies.add(match)
+      }
+      return {
+        file,
+        dependencies: [...dependencies],
+        routes: entry.routes,
+        symbols: entry.symbols.map((s) => s.name).slice(0, 20),
+      }
+    })
+    return { nodes, limited: this.limited }
+  }
+  async impact(file: string) {
+    const { nodes, limited } = await this.graph()
+    const seed = this.entries.get(file)
+    if (!seed) return
+    const reverse = new Map<string, string[]>()
+    for (const node of nodes)
+      for (const dep of node.dependencies) {
+        if (!reverse.has(dep)) reverse.set(dep, [])
+        reverse.get(dep)!.push(node.file)
+      }
+    const reached = new Map([[file, '']])
+    for (const key of reached.keys())
+      for (const importer of reverse.get(key) ?? [])
+        if (!reached.has(importer)) reached.set(importer, key)
+    const symbols = seed.symbols
+      .filter((s) => s.name.length >= 5 && !/^(let|var|const|method|endpoint)$/.test(s.kind))
+      .slice(0, 40)
+    const hits = nodes.flatMap((node) => {
+      const via = reached.get(node.file)
+      const symbol =
+        via === undefined
+          ? symbols.find((s) => this.entries.get(node.file)?.refs.has(s.name))?.name
+          : undefined
+      if (via === undefined && !symbol) return []
+      const kind = /(^|[/.\\_-])(test[s]?|spec[s]?|__tests__)([/.\\_-]|$)/i.test(node.file)
+        ? 'test'
+        : /service|controller|handler|worker/i.test(node.file)
+          ? 'service'
+          : 'module'
+      return [{ file: node.file, via, symbol, kind, routes: node.routes }]
+    })
+    hits.sort(
+      (a, b) =>
+        Number(b.file === file) - Number(a.file === file) ||
+        Number(!!a.symbol) - Number(!!b.symbol) ||
+        Number(b.kind === 'test') - Number(a.kind === 'test'),
+    )
+    return { hits: hits.slice(0, 200), limited: limited || hits.length > 200 }
+  }
+  async search(query: string): Promise<SymbolResults> {
+    await this.refresh()
     const q = query.trim().toLowerCase()
     const exact: IndexHit[] = [],
       matches: IndexHit[] = []
@@ -174,8 +252,12 @@ export class CodeIndex {
     const hits: string[] = []
     for (const [file, e] of this.entries) {
       const matchesFile = text.includes(file)
-      for (const { name, line } of e.symbols) {
-        if (words.has(name.toLowerCase()) || matchesFile) hits.push(file + ':' + line + ' ' + name)
+      for (const { name, line, kind } of e.symbols) {
+        const matchesName =
+          kind === 'endpoint'
+            ? text.includes(name.slice(name.indexOf(' ') + 1))
+            : words.has(name.toLowerCase())
+        if (matchesName || matchesFile) hits.push(file + ':' + line + ' ' + name)
         if (hits.length >= 10) return hits
       }
     }

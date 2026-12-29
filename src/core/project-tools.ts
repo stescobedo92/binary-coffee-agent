@@ -1,7 +1,19 @@
 import { keyOf, safeText, type Model } from './engine'
 import type { Rule } from './continuity'
 
+export const studioPanels = [
+  'explorer',
+  'editor',
+  'issues',
+  'impact',
+  'usage',
+  'notifications',
+  'workspace',
+  'docs',
+  'visual',
+] as const
 export const panels = [
+  ...studioPanels,
   'github',
   'memory',
   'terminal',

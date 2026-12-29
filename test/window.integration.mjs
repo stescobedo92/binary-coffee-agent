@@ -83,7 +83,10 @@ try {
   await p.locator('.auth button.muted').click()
   await p.locator('.auth a').waitFor({ state: 'hidden' })
   await p.keyboard.press('Escape')
-  await p.keyboard.press('Control+c')
+  // Ctrl+C closes the entire browser on keydown. Sending keyup afterward
+  // can race the expected close while Playwright is still dispatching it.
+  await p.keyboard.down('Control')
+  await p.keyboard.down('c')
   const [code] = await Promise.race([
     exit,
     wait(7000, null, { ref: false }).then(() => {

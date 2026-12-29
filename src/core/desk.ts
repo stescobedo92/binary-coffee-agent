@@ -1,5 +1,5 @@
 export type DeskRequest =
-  | { action: 'preview'; url: string }
+  | { action: 'preview'; url: string; lossless?: boolean }
   | ({ path: string; branch: string } & (
       | { action: 'overview' }
       | { action: 'comments'; number: number }

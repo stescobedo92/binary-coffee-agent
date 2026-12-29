@@ -8,6 +8,7 @@ export function repositoryPanel(
   t: Translate,
   send: (req: DeskRequest) => Promise<DeskResult | undefined>,
   draft: (s: string) => void,
+  issue?: { title: string; body: string; repo?: string },
 ) {
   const repos = s.repositories ?? []
   if (!repos[0]) {
@@ -112,6 +113,10 @@ export function repositoryPanel(
       const title = field(t('Título', 'Title'), '', false, 200)
       const base = field(t('Rama de destino', 'Target branch'), '', false, 200)
       const desc = field(t('Descripción', 'Description'), '', true, 10000)
+      if (issue && (!issue.repo || issue.repo === repo.path)) {
+        title.value = issue.title.slice(0, 200)
+        desc.value = issue.body
+      }
       const result = hint(
         t(
           'Primero publica la rama con /repos. Se creará un PR en GitHub.',
@@ -206,5 +211,5 @@ export function repositoryPanel(
         ),
       )
   }
-  void show(repos[0])
+  void show(repos.find((r) => r.path === issue?.repo) ?? repos[0])
 }

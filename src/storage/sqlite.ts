@@ -91,6 +91,13 @@ const turn = z.object({
     .optional(),
   elapsedMs: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
+  usage: z
+    .object({
+      input: z.number().nonnegative(),
+      cached: z.number().nonnegative(),
+      usd: z.number().nonnegative(),
+    })
+    .optional(),
   interrupted: z.boolean().optional(),
   notice: label.optional(),
   automatic: z.boolean().optional(),

@@ -2,25 +2,27 @@
 
 **Binary Coffee Agent (`bncf`) is a coding assistant for the terminal.** Ask a question, review a proposed patch, and follow the agent's work across files without leaving your project.
 
-![A saved Grok 4.7 conversation showing two confirmed edits, side-by-side diffs and the Changes panel](assets/screenshots/review.png)
+![A saved Grok 4.7 conversation showing two confirmed edits, side-by-side diffs and the Changes panel](docs/screenshots/overview/review.png)
 
 *In this session, Grok 4.7 added a drink to a café menu and updated its price in a second file. The user asked in Spanish and selected English for the interface and replies.*
 
 | Review an edit before it runs | Work with a repository |
 | --- | --- |
-| [![A proposed price change with Allow once and Reject controls](assets/screenshots/approval.png)](assets/screenshots/approval.png) | [![Repository picker with GitHub, pull requests, fetch, push, pull and branch controls](assets/screenshots/repositories.png)](assets/screenshots/repositories.png) |
+| [![A proposed price change with Allow once and Reject controls](docs/screenshots/overview/approval.png)](docs/screenshots/overview/approval.png) | [![Repository picker with GitHub, pull requests, fetch, push, pull and branch controls](docs/screenshots/overview/repositories.png)](docs/screenshots/overview/repositories.png) |
 | Check the affected lines and approve a single operation. | Open GitHub or choose a Git action from `/repos`. |
 
 <details>
 <summary>See the offline demo and the expanded Sessions panel</summary>
 
-![Offline sample project with two open tabs, a TypeScript patch and a task list](assets/screenshots/workspace.png)
+![Offline sample project with two open tabs, a TypeScript patch and a task list](docs/screenshots/overview/workspace.png)
 
-![Session search with open and closed tabs in the offline demo](assets/screenshots/sessions.png)
+![Session search with open and closed tabs in the offline demo](docs/screenshots/overview/sessions.png)
 
 </details>
 
 [Quick start](#quick-start) · [First task](#your-first-task) · [Permissions](#choose-how-the-agent-works) · [Git](#git-and-github) · [Shortcuts](#shortcuts) · [Development](#development)
+
+[Browse the screenshot library](docs/README.md) for the session shortcuts, project tools, review controls and terminal.
 
 ## Why use Binary Coffee?
 
@@ -65,6 +67,8 @@ On macOS or Linux, use `node bin/bncf.mjs --cwd ~/projects/my-app`. To run `bncf
 The graphical terminal view needs Sixel or Kitty graphics support and a terminal that reports pixel dimensions. If the graphics do not appear, try `--native` or `--web`. On Windows, `npm run setup:windows` installs the pinned Bun and PTY packages for Binary Coffee under your user profile if the bundled runtime has trouble writing files.
 
 ## Your first task
+
+A [new session](docs/screenshots/studio/13-shortcuts.png) puts five shortcuts beside **Binary Coffee**. Hover over a shortcut or focus it with the keyboard to see its name and command. From left to right, they open Models, Connections, Agents, Skills and Model Context Protocol. The same commands work after you start chatting.
 
 1. **Choose a folder.** Binary Coffee asks about trust on every launch. Select **Trust and open** only after reviewing the project's settings and MCP servers. **Skip project settings** opens the conversation without loading that configuration. The `--trust-project` flag preselects the trust option.
 2. **Connect an account.** Open `/connect`. Pick a provider and choose a subscription or API key where offered. For ChatGPT, select **OpenAI** and **Sign in with ChatGPT**. Complete the sign-in in your browser. You can also run `bncf login chatgpt` from the terminal.
@@ -135,7 +139,9 @@ Reviews use a separate Chat session and the selected model. The reviewer receive
 
 Use `/index Session` to find declarations, dependencies and possible references. Selecting a result inserts a file and line into your draft. The first search builds a local, in-memory index. Subsequent searches reuse unchanged files. While the index is active, the agent can receive up to ten matching locations with a request. References are lexical matches, so verify them before renaming a symbol. Use **Refresh index** after external changes. Scans are limited to 4,000 source files, 384 KiB per file and 20 MiB total.
 
-After the agent finishes editing, open **Changes → Review changes** or `/changes`. Choose a checkpointed file and keep or reject the whole patch, a hunk or individual lines. Uncheck a deletion to restore the original line. Confirm the selection to apply it. Binary Coffee refuses to overwrite a later manual edit. You can still use `/checkpoints` to undo accepted edits.
+Search for a route with `/index /api/menu`. The index can locate common HTTP route declarations that use a literal path. Dynamically constructed routes may be missing.
+
+After the agent finishes editing, open **Changes → Review changes** or `/changes`. Choose a checkpointed file and keep or reject the whole patch, a hunk or individual lines. Uncheck a deletion to restore the original line. In the graphical view, choose **Preview hunks** to inspect the result before saving. The ⋯ marker separates excerpts. Confirm the selection to apply it. Binary Coffee refuses to overwrite a later manual edit. You can still use `/checkpoints` to undo accepted edits.
 
 ### Keeping long sessions on track
 
@@ -146,12 +152,21 @@ After the agent finishes editing, open **Changes → Review changes** or `/chang
 
 ## Project tools
 
-Open a trusted folder and select the gear next to the language switch. You can also open each panel by typing its command. The graphical terminal, full-screen window and web view support all seven panels. In native text mode, use the command menu for notes, workflows, schedules, model routing and command history.
+Open a trusted folder and select the gear next to the language switch. The graphical terminal, full-screen window and web view share [16 tool tabs](docs/screenshots/studio/02-tabs.png). Scroll horizontally with the mouse wheel, or focus a tab, move with the arrow keys, Home or End and press Enter. You can also type a command directly. In native text mode, use the command menu for notes, workflows, schedules, model routing and command history.
 
 | Command | How to use it |
 | --- | --- |
 | `/memory` | Save architecture notes, conventions, decisions and preferences. For example, `/memory conventions Use bun test for the web package`. Notes apply across sessions in this project. The selected provider receives these notes on future turns. Keep secrets out of them. |
-| `/terminal` | Follow active commands and test runs without leaving the session. Inspect the last 40 operations and see the output after each finishes. The app keeps bounded output for the most recent 10 commands in memory. Closing the app discards this output. |
+| `/explorer` | Browse directories and open a UTF-8 file. Select a range or use the whole file and choose **Add to chat**. Review the draft before sending it to the model. |
+| `/editor` | Edit text files up to 256 KiB with line numbers. Smaller files have syntax highlighting. Press Ctrl+S to save. If the disk version changed, your draft stays available in the current window. |
+| `/terminal` | Open an interactive terminal beneath the conversation. Run a command, watch its output and use Ctrl+C to interrupt it. This shell runs as your OS user, independently of agent approvals. The tab also shows the agent's command and test history. |
+| `/workspace` | Start Binary Coffee in the common parent directory of your repositories. Select the repositories to coordinate on upcoming turns. This choice supplies context for the session and leaves permissions unchanged. |
+| `/issues` | Find an open GitHub issue, Jira Cloud issue or Azure Boards work item. **Prepare in chat** adds the requirements to a draft and prefills the pull request form in `/github`. Review both before sending or publishing. |
+| `/impact` | Pick a source file to trace direct and transitive imports, possible symbol references, services, API routes and related tests. Treat results as a static estimate. |
+| `/visual` | Set a baseline for a local page, change the app and compare the same URL. Adjust the RGB threshold and inspect the highlighted differences and changed pixel count. The baseline stays in memory for the session. |
+| `/docs` | Preview and select updates to the project map in README, API routes, a Mermaid dependency diagram and the session change list. Confirm to write the selected sections. Text outside the managed markers is preserved. |
+| `/usage` | Compare input, cached and output tokens, elapsed time and estimated USD by model, session and project. Totals cover retained sessions. A dash marks unavailable data and an asterisk marks a partial price estimate. |
+| `/notifications` | Enable desktop alerts for completed tasks, failed checks and permission requests. Choices apply to this window until exit. Use the test button to check OS delivery. |
 | `/router` | Pick a fast model and a model for complex tasks. Check a sample prompt locally, then enable routing. Balanced weighs prompt length, task wording and attachments. Speed favors the fast model. Budget prefers the lower published rate when both rates are known. |
 | `/preview` | Start your local web app and enter an HTTP address such as `http://localhost:5173`. Click an element on the snapshot or choose it from the list. **Add to chat** inserts the page path, CSS selector and visible text in your draft. Add instructions and review before sending. |
 | `/workflows` | Save a reusable prompt such as `/workflows review Review $args for regressions and missing tests.` Run it with `/review src/core`. Workflows use the current chat mode and permissions. |
@@ -163,6 +178,17 @@ Open a trusted folder and select the gear next to the language switch. You can a
 **Local previews.** Use Edge or Chrome and a server on `localhost` or `127.0.0.1` with an explicit port of 1024 or higher. Each capture opens a fresh browser profile. The preview restricts requests to the selected origin and blocks WebSockets. Apps that need authentication, external resources or another API origin may look different. Capture again to refresh.
 
 **Scheduling.** Keep Binary Coffee running. Intervals start when you enable the job. Jobs skip busy intervals, pause on restart and never inherit Auto or Bypass. Pausing prevents future starts. Use the Stop button in the job's tab to interrupt a turn already in progress. Each run can consume model usage.
+
+### Connect an issue tracker
+
+GitHub Issues uses the GitHub CLI account and the repository's GitHub `origin`. For the other trackers, set the relevant environment variables before starting Binary Coffee. Use read-only credentials where available. Keep secrets out of the repository and use these integrations only in a trusted workspace.
+
+| Source | Configuration |
+| --- | --- |
+| Jira Cloud | `JIRA_SITE` (for example `https://example.atlassian.net`), `JIRA_PROJECT` (project key), `JIRA_EMAIL`, `JIRA_API_TOKEN` |
+| Azure DevOps | `AZURE_DEVOPS_ORG` (organization name), `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_PAT` |
+
+The issue list searches up to 40 recent open items from the selected source. Sending an issue draft shares its contents with the selected model.
 
 ## Git and GitHub
 

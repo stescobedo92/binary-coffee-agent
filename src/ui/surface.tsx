@@ -119,7 +119,7 @@ export function Surface(props: {
   useKeyboard((e) => {
     e.preventDefault()
     if (exiting || (e.repeated && (e.name === 'return' || e.name === 'enter'))) return
-    if ((e.ctrl && e.name === 'c') || e.name === 'f2') {
+    if ((e.ctrl && e.name === 'c' && !bridge.shell) || e.name === 'f2') {
       exiting = true
       const finish = e.name === 'f2' ? props.fallback : props.exit
       const timer = setTimeout(finish, 700)
@@ -140,12 +140,23 @@ export function Surface(props: {
     }
     send({ type: 'insert', text: new TextDecoder().decode(e.bytes) })
   })
+  let hovered = -1
   function mouse(e: MouseEvent) {
+    if (e.type === 'move' && !bridge.shortcuts?.length) {
+      hovered = -1
+      return
+    }
     const size = viewport(renderer)
     if (!size) return
     const x = Math.floor(((e.x + 0.5) * size.width) / renderer.terminalWidth)
     const y = Math.floor(((e.y + 0.5) * size.height) / renderer.terminalHeight)
-    if (e.type === 'scroll' && e.scroll) {
+    if (e.type === 'move') {
+      const next = bridge.shortcuts!.findIndex(
+        ([left, top, right, bottom]) => x >= left && x < right && y >= top && y < bottom,
+      )
+      if (next !== hovered) send({ type: 'hover', x, y })
+      hovered = next
+    } else if (e.type === 'scroll' && e.scroll) {
       send({
         type: 'scroll',
         x,
@@ -168,6 +179,8 @@ export function Surface(props: {
 }
 
 export type Bridge = {
+  shell?: boolean
+  shortcuts?: [number, number, number, number][]
   saved?: () => void
   send: (data: unknown) => void
   close: () => void
@@ -223,6 +236,16 @@ export function startSurface(
         clipboard
       ) {
         void clipboard.write(value.text).then((ok) => send({ type: 'copied', id: value.id, ok }))
+        return
+      }
+      if (
+        value.type === 'targets' &&
+        'shell' in value &&
+        'shortcuts' in value &&
+        Array.isArray(value.shortcuts)
+      ) {
+        bridge.shell = value.shell === true
+        bridge.shortcuts = value.shortcuts
         return
       }
       if (value.type === 'saved') {

@@ -16,17 +16,20 @@ export function previewer() {
     stop() {
       current?.kill()
     },
-    async capture(raw: string, port: string): Promise<DeskResult> {
+    async capture(raw: string, port: string, lossless = false): Promise<DeskResult> {
       const url = previewURL(raw, port)
       if (!url) return { error: 'restricted' }
       if (current) return { error: 'busy' }
       try {
-        const child = Bun.spawn(['node', join(import.meta.dir, '../../bin/preview.mjs'), url], {
-          stdin: 'ignore',
-          stdout: 'pipe',
-          stderr: 'ignore',
-          timeout: 27000,
-        })
+        const child = Bun.spawn(
+          ['node', join(import.meta.dir, '../../bin/preview.mjs'), url, ...(lossless ? ['--png'] : [])],
+          {
+            stdin: 'ignore',
+            stdout: 'pipe',
+            stderr: 'ignore',
+            timeout: 27000,
+          },
+        )
         current = child
         const data = await new Response(child.stdout).text()
         if ((await child.exited) !== 0 || data.length > 5_000_000) throw Error()

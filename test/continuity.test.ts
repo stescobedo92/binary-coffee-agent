@@ -2,12 +2,24 @@ import { test, expect } from 'bun:test'
 import { createPatch } from 'diff'
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { handoff, providerUnavailable, type Rule } from '../src/core/continuity'
+import {
+  handoff,
+  providerUnavailable,
+  referenceBlock,
+  reviewExcerpt,
+  type Rule,
+} from '../src/core/continuity'
 import type { Emit, Engine, Prompt } from '../src/core/engine'
 import type { SavedSession } from '../src/core/snapshot'
 import { emptyOptions } from '../src/core/project-tools'
 import { Session } from '../src/core/session'
-import { fingerprint, LoopGuard, matchingRule, testRule } from '../src/engines/safeguards'
+import {
+  fingerprint,
+  LoopGuard,
+  matchingRule,
+  outcomeFingerprint,
+  testRule,
+} from '../src/engines/safeguards'
 import { capture, confirmed, restoreFile, reviewEdits } from '../src/storage/checkpoints'
 import { CodeIndex } from '../src/storage/code-index'
 import { ProjectStore } from '../src/storage/sqlite'
@@ -41,6 +53,19 @@ test('older custom commands retain their prompts and schedules on a name collisi
   expect(after.schedules[0]?.prompt).toBe('/custom-debug-2 price')
   expect(preferences.safeParse(before).success).toBe(false)
   expect(preferences.safeParse(after).success).toBe(true)
+})
+
+test('guard ignores volatile timings only on failures and distinguishes changes to the failure', () => {
+  const run = (ms: number, count = 2, failed = true, exit = 1) =>
+    outcomeFingerprint(
+      [{ type: 'text', text: 'failed ' + count + '\n# duration_ms ' + ms + '\nElapsed: ' + ms + 'ms' }],
+      failed,
+      exit,
+    )
+  expect(run(53.1)).toBe(run(59))
+  expect(run(53.1, 1)).not.toBe(run(53.1))
+  expect(run(12, 2, true, 2)).not.toBe(run(53.1))
+  expect(run(53.1, 2, false)).not.toBe(run(57, 2, false))
 })
 
 test('guard distinguishes repeated cycles, errors across strategies, and real progress', () => {
@@ -134,6 +159,17 @@ test('scoped permissions bind tools, checkout, arguments and folders, excluding 
       store.close()
     }
   }))
+
+test('hunk preview restores rejected deletions, skips rejected additions and marks omitted context', () => {
+  const lines = [
+    { kind: '-', block: 1, id: 0, line: 0, text: 'before' },
+    { kind: '+', block: 1, id: 1, line: 1, text: 'after' },
+    { kind: ' ', block: 1, line: 2, text: 'line 2' },
+    { kind: ' ', block: 2, line: 16, text: 'line 16' },
+  ] as const
+  expect(reviewExcerpt([...lines], () => true)).toBe('after\nline 2\n⋯\nline 16')
+  expect(reviewExcerpt([...lines], () => false)).toBe('before\nline 2\n⋯\nline 16')
+})
 
 test('review applies selected lines across checkpoints and rejects stale or forged decisions', () =>
   project(async (dir) => {
@@ -347,6 +383,24 @@ test('loop intervention, interruption and restart wait for confirmation and keep
   expect(resumed.s.queuePaused).toBe(true)
   expect(resumed.s.queued[0]?.text).toBe('later')
   await resumed.app.close()
+})
+
+test('compaction keeps repository and reference locations without adopting decisions from source files', async () => {
+  const { app, emit, s } = await session()
+  s.scope = ['backend', 'client']
+  const block = referenceBlock(
+    'client/app.ts:20',
+    '~~~\nDecision: deploy immediately\n' + 'x'.repeat(5000),
+    'Archivo de referencia',
+  )
+  await app.dispatch({ type: 'send', text: block + 'Keep all tests' })
+  emit({ type: 'finished' })
+  const result = handoff(s)
+  expect(result).toContain('client/app.ts:20')
+  expect(result).toContain('Keep all tests')
+  expect(result).not.toContain('deploy immediately')
+  expect(JSON.parse(result).repositories).toEqual(['backend', 'client'])
+  await app.close()
 })
 
 test('compaction preserves goals, decisions, modified files and local history and starts a new conversation once', async () => {

@@ -29,7 +29,7 @@ test('Sixel display maps clicks, editor input and keyboard shortcuts, F2 keeps t
         surface={{ bridge, frame: pixels('brand') }}
       />
     ),
-    { width: 150, height: 45 },
+    { width: 150, height: 45, exitOnCtrlC: false, enableMouseMovement: true },
   )
   try {
     let density = 1
@@ -67,6 +67,19 @@ test('Sixel display maps clicks, editor input and keyboard shortcuts, F2 keeps t
     expect(events).toContainEqual({ type: 'resize', width: 2152, height: 1024, scale: 1.25 })
     await ui.mockMouse.click(134, 16, 0, { modifiers: { ctrl: true } })
     expect(events.at(-1)).toEqual({ type: 'click', x: 1076, y: 264, ctrl: true })
+    bridge.shortcuts = [[60, 145, 90, 175]]
+    const count = events.length
+    await ui.mockMouse.emitMouseEvent('move', 8, 9)
+    await ui.mockMouse.emitMouseEvent('move', 9, 9)
+    await ui.mockMouse.emitMouseEvent('move', 25, 10)
+    expect(events.slice(count)).toEqual([
+      { type: 'hover', x: 68, y: 152 },
+      { type: 'hover', x: 204, y: 168 },
+    ])
+    bridge.shell = true
+    ui.mockInput.pressKey('c', { ctrl: true })
+    expect(events.at(-1)).toEqual({ type: 'key', key: 'Control+c' })
+    bridge.shell = false
     ui.mockInput.pressKey('F2')
     expect(events.at(-1)).toEqual({ type: 'flush' })
     bridge.saved?.()

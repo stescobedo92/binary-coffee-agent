@@ -207,7 +207,7 @@ async function run() {
     exitOnCtrlC: false,
     screenMode: 'alternate-screen',
     useMouse: true,
-    enableMouseMovement: false,
+    enableMouseMovement: true,
     backgroundColor: '#121514',
     consoleMode: 'disabled',
   })

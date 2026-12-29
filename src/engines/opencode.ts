@@ -23,7 +23,7 @@ import { VerificationRun } from './verification'
 import type { TestPlan } from '../storage/test-runner'
 import { capture, confirmed, restoreFile, reviewEdits } from '../storage/checkpoints'
 import { CodeIndex } from '../storage/code-index'
-import { fingerprint, LoopGuard, matchingRule, type ToolCall } from './safeguards'
+import { fingerprint, LoopGuard, matchingRule, outcomeFingerprint, type ToolCall } from './safeguards'
 import { providerUnavailable } from '../core/continuity'
 import type { Checkpoint } from '../core/engine'
 
@@ -714,7 +714,11 @@ export class OpenCodeEngine implements Engine {
           const failed = e.type === 'session.tool.failed' || !!failure
           if (e.type === 'session.tool.failed' && failureKind(e.data.error.message) === 'rejected') break
           const outcome = e.type === 'session.tool.failed' ? e.data.error.message : e.data.content
-          const guard = this.guard.observe(tool.signature, fingerprint(outcome), failed)
+          const guard = this.guard.observe(
+            tool.signature,
+            outcomeFingerprint(outcome, failed, failure?.exitCode),
+            failed,
+          )
           if (guard) this.emit({ type: 'loop', stop: guard === 'stop' })
         }
         break
@@ -726,6 +730,9 @@ export class OpenCodeEngine implements Engine {
             type: 'usage',
             tokens: t.input + t.output + t.cache.read + t.cache.write,
             output: t.output,
+            input: t.input,
+            cached: t.cache.read + t.cache.write,
+            cost: e.data.cost,
           })
         break
       }

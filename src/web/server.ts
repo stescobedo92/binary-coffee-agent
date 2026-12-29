@@ -7,6 +7,7 @@ import { gitActions } from '../storage/git-actions'
 import { preferences, scheduleAction } from '../storage/preferences'
 import { deskRequest, githubActions } from '../storage/github'
 import { previewer } from '../storage/preview'
+import { studio, studioRequest } from '../storage/studio'
 import { imageInput, imageLimit, maxImageInput } from '../core/images'
 
 export function validAction(value: unknown): value is TabAction {
@@ -163,10 +164,28 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   })
   if (!bundle.success) throw new Error(bundle.logs.map((log) => log.message).join('\n'))
   const token = crypto.randomUUID()
+  const styleNonce = crypto.randomUUID()
+  // xterm 6 creates a separate, empty then populated scrollbar style on
+  // window.document outside documentOverride. Pin just those two static rules.
+  const scrollbarStyles =
+    "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' 'sha256-MzKrSIqJ4QBH9QkLSwzxg7eU+GKCEAxSP2mkIiQGhEk='"
+  const pageHeaders = {
+    ...headers,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': headers['Content-Security-Policy'].replace(
+      "style-src 'self'",
+      "style-src 'self' 'nonce-" + styleNonce + "' " + scrollbarStyles,
+    ),
+  }
+  const html = (await Bun.file(join(root, 'index.html')).text()).replace(
+    '<link rel="stylesheet" href="/xterm.css"',
+    '<link nonce="' + styleNonce + '" rel="stylesheet" href="/xterm.css"',
+  )
   const gitLocks = new Set<string>()
   const git = gitActions(() => app.state, gitLocks)
   const github = githubActions(() => app.state, gitLocks)
   const preview = previewer()
+  const tools = studio(app)
   let revision = 0
   const off = app.subscribe(() => revision++)
   // Completed turns, catalogs and file lists can dwarf a streamed token.
@@ -274,8 +293,12 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         return forbidden()
       const path = url.pathname
       if (req.method === 'GET') {
-        if (path === '/') return new Response(Bun.file(join(root, 'index.html')), { headers })
+        if (path === '/') return new Response(html, { headers: pageHeaders })
         if (path === '/app.css') return new Response(Bun.file(join(root, 'app.css')), { headers })
+        if (path === '/xterm.css')
+          return new Response(Bun.file(join(root, '../../node_modules/@xterm/xterm/css/xterm.css')), {
+            headers,
+          })
         if (path === '/app.js')
           return new Response(bundle.outputs[0], {
             headers: { ...headers, 'Content-Type': 'text/javascript' },
@@ -308,21 +331,30 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         return json(req.headers.get('x-bncf-base'))
       }
       if (
-        (path === '/action' || path === '/git' || path === '/desk') &&
+        (path === '/action' || path === '/git' || path === '/desk' || path === '/studio') &&
         req.method === 'POST' &&
         origin === server.url.origin &&
         req.headers.get('content-type') === 'application/json'
       ) {
         const action = await req.json().catch(() => null)
         const source = req.headers.get('x-bncf-session')
-        if (!source || source !== app.state.active) return new Response(null, { status: 409, headers })
+        const state = app.state
+        if (!source || source !== state.active) return new Response(null, { status: 409, headers })
+        if (path === '/studio') {
+          if (state.startup || !state.options || !state.canManageGit) return forbidden()
+          const parsed = studioRequest.safeParse(action)
+          if (!parsed.success) return new Response(null, { status: 400, headers })
+          return Response.json(await tools.run(source, parsed.data), { headers })
+        }
         if (path === '/desk') {
-          if (app.state.startup || !app.state.options || !app.state.canManageGit) return forbidden()
+          if (state.startup || !state.options || !state.canManageGit) return forbidden()
           const parsed = deskRequest.safeParse(action)
           if (!parsed.success) return new Response(null, { status: 400, headers })
           const a = parsed.data
           const result =
-            a.action === 'preview' ? await preview.capture(a.url, server.url.port) : await github(a)
+            a.action === 'preview'
+              ? await preview.capture(a.url, server.url.port, a.lossless)
+              : await github(a)
           return Response.json(result, { headers })
         }
         if (path === '/git') {
@@ -340,6 +372,7 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   return {
     url: server.url.href + '#' + token,
     stop() {
+      tools.stop()
       preview.stop()
       off()
       void server.stop(true)

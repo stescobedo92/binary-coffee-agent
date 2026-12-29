@@ -137,7 +137,7 @@ export type EngineEvent =
   | { type: 'todos'; items: Todo[]; taskID?: string }
   | { type: 'question'; question: Question }
   | { type: 'answered'; id: string }
-  | { type: 'usage'; tokens: number; output?: number }
+  | { type: 'usage'; tokens: number; output?: number; input?: number; cached?: number; cost?: number }
   | { type: 'thinking'; active: boolean }
   | { type: 'permission'; request: Permission }
   | { type: 'resolved'; id: string }

@@ -21,6 +21,7 @@ const build = await Bun.build({ entrypoints: [join(dir, 'client.ts')], target: '
 if (!build.success) throw Error(build.logs.map((log) => log.message).join('\n'))
 const code = await build.outputs[0]!.text()
 const html = (await Bun.file(join(dir, 'index.html')).text())
+  .replace(/<link[^>]*xterm\.css[^>]*>/, '')
   .replace(/<link[^>]*app\.css[^>]*>/, '<style>' + style + '</style>')
   .replaceAll('/brand.png', png)
   .replace(/<script[^>]*app\.js[^>]*><\/script>/, '')

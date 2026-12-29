@@ -927,6 +927,113 @@ try {
     },
     false,
   )
+  await run(
+    'studio',
+    async (p, _active, snap, cwd) => {
+      const q = (selector) => p.locator(selector)
+      const tab = async (key) => {
+        await q('#tool-' + key).click()
+        await q('#desk[open][data-tool=' + key + ']').waitFor()
+        assert.equal(await q('#tool-' + key).getAttribute('aria-selected'), 'true')
+      }
+      const input = q('#prompt')
+      const open = async (key) => {
+        await input.fill('/' + key)
+        await input.press('Enter')
+        await q('#desk[open][data-tool=' + key + ']').waitFor()
+      }
+      const file = join(cwd, 'order.ts')
+      writeFileSync(file, 'export const order = 1\n')
+      writeFileSync(join(cwd, 'orders.test.ts'), "import {order} from './order'\n")
+      await q('#log .welcome-tool[data-action=models]').waitFor()
+      assert.equal(await q('.welcome-title .welcome-tool svg').count(), 5)
+      assert.equal(await q('.greeting .welcome .link').count(), 0)
+      for (const key of ['models', 'connect', 'agents', 'skills', 'mcp']) {
+        const icon = q('.welcome-tool[data-action=' + key + ']')
+        assert.ok((await icon.getAttribute('aria-label')).includes('/' + key))
+        await icon.hover()
+        assert.ok(
+          (await icon.evaluate((b) => getComputedStyle(b, '::after').content)).includes('/' + key),
+        )
+        if (key === 'agents') await icon.click()
+        else await icon.press('Enter')
+        await q('#picker[open][data-view=' + key + ']').waitFor()
+        await p.keyboard.press('Escape')
+        await q('#picker[open]').waitFor({ state: 'detached' })
+      }
+      await open('schedule')
+      const titles = q('#desk [role=tab]')
+      assert.equal(await titles.count(), 16)
+      assert.equal(await titles.evaluateAll((items) => new Set(items.map((b) => b.offsetTop)).size), 1)
+      await q('#tool-schedule').focus()
+      await p.keyboard.press('Home')
+      await p.keyboard.press('Enter')
+      await q('#desk[data-tool=explorer]').waitFor()
+      await q('[data-path="order.ts"]').click()
+      await q('.studio-ink .syntax-keyword').first().waitFor()
+      assert.match(await q('.studio-lines').textContent(), /^1\n2/)
+      await q('.studio-view button').filter({ hasText: 'Add to chat' }).click()
+      assert.match(await input.inputValue(), /export const order = 1/)
+      await open('editor')
+      await q('[data-path="order.ts"].selected').waitFor()
+      const editor = q('.studio-buffer textarea')
+      await editor.fill('export const order = 2\n')
+      await tab('usage')
+      await q('.studio-table').first().waitFor()
+      await tab('editor')
+      await editor.waitFor()
+      assert.equal(await editor.inputValue(), 'export const order = 2\n')
+      await editor.press('Control+s')
+      await q('.studio-view').getByText('Saved', { exact: true }).waitFor()
+      assert.equal(readFileSync(file, 'utf8'), 'export const order = 2\n')
+      await snap('Editor')
+      await editor.fill('export const order = 3\n')
+      writeFileSync(file, 'export const order = 4\n')
+      await editor.press('Control+s')
+      await q('.studio-view')
+        .getByText(/File changed on disk/)
+        .waitFor()
+      assert.equal(readFileSync(file, 'utf8'), 'export const order = 4\n')
+      await q('.studio-view button').filter({ hasText: 'Discard' }).click()
+      await tab('impact')
+      await q('.studio-impact').getByText('orders.test.ts', { exact: true }).waitFor()
+      await q('.studio-view button').filter({ hasText: 'Open' }).click()
+      await q('#tool-explorer[aria-selected="true"]').waitFor()
+      await q('.studio-view button').filter({ hasText: 'Edit' }).click()
+      await q('#tool-editor[aria-selected="true"]').waitFor()
+      assert.equal(await editor.inputValue(), 'export const order = 4\n')
+      await tab('docs')
+      await q('#desk .primary').click()
+      await q('#desk .primary').click()
+      await q('#desk-panel').getByText('Current', { exact: true }).first().waitFor()
+      assert.match(readFileSync(join(cwd, 'docs', 'architecture.md'), 'utf8'), /flowchart LR/)
+      await tab('notifications')
+      await q('#desk [role=switch]').first().click()
+      await q('#desk [role=switch][aria-checked=true]').waitFor()
+      await tab('workspace')
+      await q('#desk .desk-card button').first().click()
+      await q('#desk .primary').click()
+      await q('#desk')
+        .getByText(/Selected repositories.*1/)
+        .waitFor()
+      await tab('terminal')
+      await q('#desk .primary').click()
+      await q('.shell-panel').getByText('Live', { exact: true }).waitFor()
+      await q('.xterm-screen').click()
+      await p.keyboard.insertText('node --version')
+      await p.keyboard.press('Enter')
+      await p.waitForFunction(() =>
+        /v\d+\.\d+\.\d+/.test(document.querySelector('.xterm-rows')?.innerText),
+      )
+      await q('.shell-panel button').last().click()
+      await q('.shell-panel').waitFor({ state: 'detached' })
+      console.log(
+        'PASS welcome shortcuts, tools tabs, draft, safe editing, impact, documentation, repository selection and local PTY',
+      )
+    },
+    false,
+    true,
+  )
   await run('board', async (p, active, snap) => {
     await p.route('**/state?*', async (route) => {
       const response = await route.fetch()

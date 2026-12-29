@@ -26,6 +26,18 @@ export type EditReview = {
   count: number
   rejected: number[]
 }
+// Checkpoint previews omit unchanged middle sections. Mark those gaps so
+// adjacent fragments never look like one complete file.
+export function reviewExcerpt(lines: EditLine[], keep: (id: number) => boolean) {
+  const result: string[] = []
+  let last = 0
+  for (const line of lines) {
+    if (line.line > last + (line.kind === '-' ? 0 : 1)) result.push('⋯')
+    last = line.line
+    if (line.id === undefined || keep(line.id) === (line.kind === '+')) result.push(line.text)
+  }
+  return result.join('\n')
+}
 export type ReviewAction =
   | { type: 'inspectEdit'; id: string }
   | { type: 'decideEdit'; id: string; rejected: number[]; confirmed: true }
@@ -66,6 +78,21 @@ function excerpt(input: string, limit: number) {
   return value.length > limit ? value.slice(0, limit) + '…' : value
 }
 
+// Keep the file and selected line visible in the next context, but never
+// interpret a sentence from the file as a decision made by the user.
+export function referenceBlock(path: string, value: string, label: string) {
+  const delimiters = new Set(value.match(/^~{3,}$/gm))
+  let fence = '~~~'
+  while (delimiters.has(fence)) fence += '~'
+  return '\n' + label + ' · ' + JSON.stringify(path) + '\n' + fence + '\n' + value + '\n' + fence + '\n'
+}
+function withoutSources(prompt: string) {
+  return prompt.replace(
+    /^((?:Reference file|Archivo de referencia) · "[^\n]+")\n(~{3,})\n[\s\S]*?^\2$/gm,
+    '$1',
+  )
+}
+
 // Local extractive handoff. No tool payloads, permission decisions, hidden
 // reasoning, binary bodies or entire diffs are copied into model instructions.
 export function handoff(s: State) {
@@ -80,7 +107,7 @@ export function handoff(s: State) {
     const turn = history[i]!
     for (const note of [...(turn.interventions ?? [])].reverse())
       if (note.status === 'delivered') decisions.push(excerpt(note.text, 300))
-    const user = turn.automatic ? '' : turn.prompt
+    const user = turn.automatic ? '' : withoutSources(turn.prompt)
     for (const line of (user.slice(0, 4000) + '\n' + turn.text.slice(-8000)).split('\n').reverse()) {
       if (
         /^(?:[-*# ]+)?(?:decision|decisi[oó]n|acordamos|elegimos|decidimos|chosen|agreed|we chose|keep |conservar |usaremos)/i.test(
@@ -92,7 +119,8 @@ export function handoff(s: State) {
   }
   const last = history.at(-1)
   return JSON.stringify({
-    goals: focus.map((t) => excerpt(t!.prompt, 620)),
+    goals: focus.map((t) => excerpt(withoutSources(t!.prompt), 620)),
+    repositories: s.scope?.slice(0, 20).map((p) => excerpt(p, 180)),
     decisions: [...new Set(decisions)].slice(0, 8).reverse(),
     tasks: s.todos
       .filter((t) => t.status !== 'cancelled')

@@ -4,13 +4,18 @@ import { join, dirname } from 'node:path'
 import { z } from 'zod'
 import type { DeskRequest, DeskResult } from '../core/desk'
 import { githubRepo } from '../core/git'
+import { githubEnv } from './project'
 import { safeText } from '../core/engine'
 import type { ViewState } from '../core/workspace'
 import { localPath } from '../engines/auto'
 
 const repository = { path: z.string().min(1).max(4096), branch: z.string().min(1).max(1024) }
 export const deskRequest = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('preview'), url: z.string().max(2048) }),
+  z.strictObject({
+    action: z.literal('preview'),
+    url: z.string().max(2048),
+    lossless: z.boolean().optional(),
+  }),
   z.strictObject({ ...repository, action: z.literal('overview') }),
   z.strictObject({ ...repository, action: z.literal('comments'), number: z.int().positive() }),
   z.strictObject({
@@ -34,8 +39,7 @@ export const deskRequest = z.discriminatedUnion('action', [
 async function execute(args: string[], body?: object) {
   const child = Bun.spawn(args, {
     env: {
-      ...process.env,
-      GH_PROMPT_DISABLED: '1',
+      ...(args[0] === 'gh' ? githubEnv() : process.env),
       GH_PAGER: '',
       GH_HOST: 'github.com',
       GIT_TERMINAL_PROMPT: '0',

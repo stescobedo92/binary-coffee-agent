@@ -84,7 +84,11 @@ async function preview() {
       }
       return items
     })
-    const image = await page.screenshot({ type: 'jpeg', quality: 88, animations: 'disabled' })
+    const image = await page.screenshot(
+      process.argv[3] === '--png'
+        ? { type: 'png', animations: 'disabled', caret: 'hide' }
+        : { type: 'jpeg', quality: 88, animations: 'disabled' },
+    )
     process.stdout.write(JSON.stringify({ image: image.toString('base64'), hits }))
   } finally {
     await browser.close()

@@ -99,27 +99,44 @@ export function connectSurface(child) {
     await page.goto(url, { timeout: 8000 })
     await page.waitForSelector('#startup:not([hidden]), #tabs [aria-selected=true]', { timeout: 8000 })
     capture = await context.newCDPSession(page)
-    await page.exposeFunction('refreshTerminal', (focused) => {
+    await page.exposeFunction('refreshTerminal', (focused, targets) => {
       decisionFocused = focused
+      if (targets && child.connected) child.send({ type: 'targets', ...targets }, () => {})
       schedule()
     })
     await page.evaluate(async (motion) => {
       await document.fonts.ready
       await Promise.all(Array.from(document.images, (i) => i.decode().catch(() => {})))
-      let frame
+      let frame, previous
       const notify = () => {
         if (frame) return
         frame = requestAnimationFrame(() => {
           frame = 0
-          void window.refreshTerminal(!!document.activeElement?.closest('#log .decision'))
+          // Send geometry only on change. The renderer can then ignore all
+          // pointer movement except crossing a welcome shortcut boundary.
+          const shortcuts = document.querySelector('dialog[open]')
+            ? []
+            : Array.from(document.querySelectorAll('.welcome-tool'), (button) => {
+                const { left, top, right, bottom } = button.getBoundingClientRect()
+                return [left, top, right, bottom]
+              })
+          const targets = { shortcuts, shell: !!document.activeElement?.closest('.shell-terminal') }
+          const signature = JSON.stringify(targets)
+          void window.refreshTerminal(
+            !!document.activeElement?.closest('#log .decision'),
+            signature === previous ? undefined : targets,
+          )
+          previous = signature
         })
       }
+      notify()
       new MutationObserver(notify).observe(document.body, {
         attributes: true,
         childList: true,
         subtree: true,
         characterData: true,
       })
+      window.addEventListener('resize', notify)
       for (const name of ['scroll', 'input', 'focusin', 'focusout', 'load'])
         document.addEventListener(name, notify, true)
       // Progress and input events already advance animations while working.
@@ -174,6 +191,9 @@ export function connectSurface(child) {
         break
       case 'key':
         await page.keyboard.press(input.key).catch(() => {})
+        break
+      case 'hover':
+        await page.mouse.move(input.x, input.y)
         break
       case 'click':
         if (input.ctrl) await page.keyboard.down('Control')

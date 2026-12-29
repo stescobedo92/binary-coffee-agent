@@ -58,6 +58,7 @@ import {
   short,
   parse,
   tr,
+  welcomeTools,
   type Choice,
   type Menu,
 } from '../ui/menu'
@@ -255,6 +256,7 @@ const desk = projectDesk(
   () => {
     if (!focusPermission()) input.focus()
   },
+  transport.studio,
 )
 function icon(id: string) {
   const img = node('img', 'provider-icon ' + id)
@@ -699,7 +701,22 @@ function transcript(autoscroll = true, force = false) {
         node(
           'div',
           'reply',
-          span('strong', 'Binary Coffee'),
+          node(
+            'div',
+            'welcome-title',
+            span('strong', 'Binary Coffee'),
+            node(
+              'div',
+              'welcome-tools',
+              ...welcomeTools(t).map(([key, glyph, name]) => {
+                const label = name + ' · /' + key
+                const shortcut = button(key, 'welcome-tool', symbolIcon(glyph))
+                shortcut.setAttribute('aria-label', label)
+                shortcut.setAttribute('aria-haspopup', 'dialog')
+                return shortcut
+              }),
+            ),
+          ),
           node(
             'p',
             'empty',
@@ -722,11 +739,6 @@ function transcript(autoscroll = true, force = false) {
                 ),
               ]
             : []),
-          node(
-            'div',
-            'welcome',
-            ...['models', 'connect', 'agents', 'skills', 'mcp'].map((k) => button(k, 'link', '/' + k)),
-          ),
         ),
       ),
     )
@@ -1968,6 +1980,14 @@ function choose(item: Choice | undefined) {
   if (item.insert) insert(item.insert)
 }
 function insert(text: string) {
+  if (input.value.length + text.length - (input.selectionEnd - input.selectionStart) > 64000)
+    return notify(
+      t(
+        'El borrador supera 64 000 caracteres. Selecciona menos texto.',
+        'Draft exceeds 64,000 characters. Select less text.',
+      ),
+      false,
+    )
   input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end')
   updateSendButton()
   void saveDraft()

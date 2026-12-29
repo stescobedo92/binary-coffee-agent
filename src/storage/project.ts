@@ -13,6 +13,12 @@ export function existingHome() {
     existsSync(join(dir, 'sessions.db')) || existsSync(join(dir, 'workspaces.sqlite'))
   return !process.env.BNCF_HOME && !persisted(home) && persisted(local) ? local : home
 }
+// The private SDK store must not redirect gh away from the CLI account
+// that the user already authenticated before starting Binary Coffee.
+let githubConfig: { XDG_CONFIG_HOME: string | undefined } | undefined
+export function githubEnv() {
+  return { ...process.env, ...githubConfig, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }
+}
 export function prepareStorage() {
   const home = existingHome()
   if (home !== local || process.env.BNCF_HOME) {
@@ -25,6 +31,7 @@ export function prepareStorage() {
     }
   }
   mkdirSync(local, { recursive: true, mode: 0o700 })
+  githubConfig ??= { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
   process.env.BNCF_HOME = local
   for (const name of ['CONFIG', 'DATA', 'CACHE', 'STATE'])
     process.env['XDG_' + name + '_HOME'] = join(local, name.toLowerCase())

@@ -10,6 +10,7 @@ interface Snapshot {
   motion: boolean
 }
 interface Transport {
+  studio?: import('../storage/studio').StudioTransport
   desk?(session: string, request: DeskRequest): Promise<DeskResult>
   git?(session: string, request: GitRequest): Promise<GitResult>
   live: boolean
@@ -27,6 +28,19 @@ export function connect(): Transport {
   let cache: Snapshot | undefined
   return {
     live: true,
+    async studio(session, request) {
+      const res = await fetch('/studio', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'X-Bncf-Session': session,
+        },
+        body: JSON.stringify(request),
+      })
+      if (!res.ok) throw Error('Unavailable')
+      return res.json()
+    },
     async desk(session, request) {
       const res = await fetch('/desk', {
         method: 'POST',

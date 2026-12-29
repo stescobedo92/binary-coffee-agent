@@ -36,6 +36,7 @@ export interface SessionInfo {
   unread?: boolean
   interrupted?: boolean
   locked?: boolean
+  failedCheck?: string
   pulls?: Pull[]
   model?: Model
   status: 'idle' | 'busy' | 'permission' | 'error' | 'unread'
@@ -146,6 +147,24 @@ export class Workspace {
     }
     this.layoutChanged = this.current.state.lang !== prior.lang || this.langChosen !== !!prior.langChosen
   }
+  // Only compute the breakdown when the usage panel requests it, never for a streamed token.
+  usage() {
+    return Array.from(this.entries.values()).flatMap(({ id, session }) =>
+      session.state.history.map((turn) => ({
+        session: id,
+        model: keyOf(turn.model),
+        input: turn.usage?.input,
+        cached: turn.usage?.cached,
+        output: turn.outputTokens ?? 0,
+        usd: turn.usage?.usd,
+        ms:
+          turn.elapsedMs ??
+          (session.state.busy && session.state.history.at(-1) === turn && session.state.startedAt
+            ? Date.now() - session.state.startedAt
+            : 0),
+      })),
+    )
+  }
   get state(): ViewState {
     return {
       ...this.current.state,
@@ -170,6 +189,7 @@ export class Workspace {
           unread: entry.unread,
           interrupted: turn?.interrupted,
           locked: entry.session.locked,
+          failedCheck: turn?.tasks.findLast((task) => task.localCheck && task.status === 'failed')?.id,
           pulls: entry.references.map((number) => ({ number, checks: this.checks.get(number) })),
           title: entry.assignment
             ? roleLabel(entry.assignment.role, entry.session.state.lang) +
@@ -477,6 +497,10 @@ export class Workspace {
   }
   get authURL() {
     return this.current.state.auth?.url
+  }
+  setScope(paths: string[]) {
+    this.current.state.scope = paths
+    this.publish()
   }
   setDraft(text: string, source = this.active) {
     const entry = this.entries.get(source)

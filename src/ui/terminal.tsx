@@ -58,6 +58,7 @@ import {
   percent,
   short,
   tr,
+  welcomeTools,
   type Menu,
 } from './menu'
 import { pixels } from './icons'
@@ -248,6 +249,8 @@ export function Terminal(props: {
   let input!: TextareaRenderable
   let transcript!: ScrollBoxRenderable
   const send = props.app.dispatch.bind(props.app)
+  const [shortcut, hoverShortcut] = createSignal('')
+  const welcome = createMemo(() => welcomeTools(t))
   const [frame, tick] = createSignal(0)
   onAnimationTick(
     () => (props.motion ? 3 : undefined),
@@ -1308,6 +1311,22 @@ export function Terminal(props: {
                     <text fg={theme().fg}>
                       <b>Binary Coffee</b>
                     </text>
+                    <text fg={theme().rule}>│</text>
+                    <For each={welcome()}>
+                      {([key, , , icon]) => (
+                        <text
+                          fg={shortcut() === key ? theme().green : theme().link}
+                          onMouseOver={() => hoverShortcut(key)}
+                          onMouseOut={() => hoverShortcut('')}
+                          onMouseDown={() => {
+                            hoverShortcut('')
+                            open(key)
+                          }}
+                        >
+                          {' ' + icon + ' '}
+                        </text>
+                      )}
+                    </For>
                   </box>
                   <text fg={theme().fg}>
                     {s().loading
@@ -1322,17 +1341,25 @@ export function Terminal(props: {
                             'Choose a model with /models to get started.',
                           )}
                   </text>
-                  <box flexDirection="row" gap={2}>
-                    <text bg={theme().green} fg="#06190d" onMouseDown={() => open('connect')}>
-                      {t(' Conectar cuenta ', ' Connect account ')}
+                  <Show
+                    when={shortcut()}
+                    fallback={
+                      <Show when={!s().loading && !s().model && s().engine !== 'Demo'}>
+                        <box flexDirection="row" gap={2}>
+                          <text bg={theme().green} fg="#06190d" onMouseDown={() => open('connect')}>
+                            {t(' Conectar cuenta ', ' Connect account ')}
+                          </text>
+                          <text fg={theme().link} onMouseDown={() => open('models')}>
+                            {t('Elegir modelo', 'Select model')}
+                          </text>
+                        </box>
+                      </Show>
+                    }
+                  >
+                    <text fg={theme().link}>
+                      {welcome().find(([key]) => key === shortcut())?.[2]} · /{shortcut()}
                     </text>
-                    <text fg={theme().link} onMouseDown={() => open('models')}>
-                      /models
-                    </text>
-                    <text fg={theme().link} onMouseDown={() => open('agents')}>
-                      /agents
-                    </text>
-                  </box>
+                  </Show>
                 </box>
               </Show>
               <For each={s().history.slice()}>

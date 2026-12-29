@@ -38,13 +38,19 @@ export function continuityMenu(
   switch (name) {
     case 'rules': {
       const request = s.permissions[0]
+      const kinds = {
+        read: t('Solo lectura en esta carpeta', 'Read only in this folder'),
+        edit: t('Edición en esta carpeta', 'Edit in this folder'),
+        tool: t('Misma herramienta y argumentos', 'Same tool and arguments'),
+        command: t('Mismo comando y argumentos', 'Same command and arguments'),
+        test: t('Misma ejecución de pruebas', 'Same test command'),
+      }
       if (request?.rule) {
         const item = request.rule
-        const detail =
-          item.label + (item.kind === 'tool' ? t(' · mismos argumentos', ' · same arguments') : '')
+        const detail = kinds[item.kind] + ' · ' + item.label
         choices.push({
           name: t('Permitir solo esta vez', 'Allow once'),
-          note: detail,
+          note: t('Solo la solicitud actual', 'Current request only'),
           action: { type: 'reply', id: request.id, allow: true },
         })
         for (const scope of ['session', 'project'] as const)
@@ -61,7 +67,10 @@ export function continuityMenu(
         for (const item of (scope === 'session' ? s.sessionRules : s.options?.rules) ?? [])
           choices.push({
             name: t('Revocar', 'Revoke') + ' · ' + item.label,
-            note: scope === 'session' ? t('Sesión', 'Session') : t('Proyecto', 'Project'),
+            note:
+              (scope === 'session' ? t('Sesión', 'Session') : t('Proyecto', 'Project')) +
+              ' · ' +
+              kinds[item.kind],
             action: { type: 'forgetRule', key: item.key, scope },
           })
       return request?.rule

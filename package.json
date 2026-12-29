@@ -26,10 +26,13 @@
     "@opentui/core": "0.9.19",
     "@opentui/solid": "0.9.19",
     "@resvg/resvg-js": "2.6.2",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "bun": "1.5.0",
     "diff": "9.0.0",
     "highlight.js": "11.11.1",
     "marked": "18.4.4",
+    "node-pty": "1.1.0",
     "playwright-core": "1.66.1",
     "solid-js": "1.9.16",
     "zod": "4.6.7"
