@@ -20,6 +20,7 @@ export function validAction(value: unknown): value is TabAction {
       return imageInput(a.uri)
     case 'detach':
     case 'unqueue':
+    case 'steer':
       return typeof a.id === 'string' && a.id.length === 36
     case 'auth':
       return (
@@ -32,6 +33,7 @@ export function validAction(value: unknown): value is TabAction {
       return typeof a.server === 'string' && typeof a.connect === 'boolean'
     case 'send':
       return (
+        (a.steer === undefined || a.steer === true) &&
         typeof a.text === 'string' &&
         a.text.length <= 64000 &&
         (a.imageIDs === undefined ||

@@ -116,6 +116,9 @@ export async function showHelp(directory: string, lang: Language, motion: boolea
       section('Comandos y atajos', 'Commands and shortcuts'),
       row('/effort [level]', 'Ver o elegir el esfuerzo del modelo', 'Show or select model effort'),
       '  /models   /connect   /permissions   /auto   /sessions   /skills   /mcp',
+      '  /settings   /worktree   /checkpoints   /team   /verify   /timings',
+      '  ' +
+        t('Alt S   Intervenir en el turno activo con texto', 'Alt S   Steer the active turn with text'),
       '  ' +
         t(
           'Ctrl N  Nueva sesión   Tab  Siguiente   Ctrl W  Cerrar pestaña',

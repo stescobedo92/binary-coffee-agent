@@ -43,6 +43,17 @@ const images = z
   .max(imageLimit)
   .optional()
 const turn = z.object({
+  interventions: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        text: label,
+        status: z.enum(['pending', 'delivered', 'unconfirmed']),
+        offset: z.int().nonnegative().optional(),
+        taskCount: z.int().nonnegative().optional(),
+      }),
+    )
+    .optional(),
   prompt: label,
   images,
   effort: label.optional(),

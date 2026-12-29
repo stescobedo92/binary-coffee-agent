@@ -23,6 +23,8 @@ import { nextTab, title, type SessionInfo } from '../core/workspace'
 import {
   activity,
   activityHeading,
+  canSteer,
+  deliveryLabel,
   approvalLabel,
   authOptions,
   nextMethod,
@@ -386,13 +388,14 @@ export function Terminal(props: {
     setImageStatus('')
     void send({ type: 'detach', id })
   }
-  function submit() {
+  function submit(steer = false) {
     if (view() || s().loading) return
     const value = input.plainText
     if (attaching) {
       const source = s().active
       void attaching.then(() => {
-        if (!attaching && !imageStatus() && source === s().active && input.plainText === value) submit()
+        if (!attaching && !imageStatus() && source === s().active && input.plainText === value)
+          submit(steer)
       })
       return
     }
@@ -401,6 +404,17 @@ export function Terminal(props: {
       return
     }
     const result = parse(s(), value)
+    if (steer) {
+      if (
+        !canSteer(s()) ||
+        s().images.length ||
+        typeof result === 'string' ||
+        result.type !== 'send' ||
+        result.skill
+      )
+        return
+      result.steer = true
+    }
     if (typeof result === 'string') {
       if (value.trim().startsWith('/')) input.setText('')
       open(result)
@@ -529,6 +543,9 @@ export function Terminal(props: {
     } else if (question() && !view() && (key === 'escape' || (key === 'return' && e.ctrl))) {
       e.preventDefault()
       settleQuestion?.(key === 'escape')
+    } else if (!view() && canSteer(s()) && key === 's' && e.meta) {
+      e.preventDefault()
+      submit(true)
     } else if (!view() && !s().busy && s().queuePaused && key === 'return' && e.ctrl) {
       e.preventDefault()
       void send({ type: 'resumeQueue' })
@@ -824,6 +841,15 @@ export function Terminal(props: {
             <For each={parts()}>
               {(part, index) => {
                 if (typeof part === 'string') return <Markdown blocks={markdown(part)} />
+                if (!Array.isArray(part))
+                  return (
+                    <text fg={theme().fg}>
+                      <span style={{ fg: part.status === 'delivered' ? theme().green : theme().dim }}>
+                        {'↗ ' + deliveryLabel(part.status, s().lang) + '  '}
+                      </span>
+                      {part.text}
+                    </text>
+                  )
                 const key = part[0]!.id
                 const running = part.some((task) => task.status === 'running')
                 const failed = part.filter((task) => task.status === 'failed').length
@@ -1372,6 +1398,14 @@ export function Terminal(props: {
                               )}
                         </text>
                       </Show>
+                      <Show when={canSteer(s()) && !item.images?.length && !item.skill}>
+                        <text
+                          fg={theme().green}
+                          onMouseDown={() => void send({ type: 'steer', id: item.id })}
+                        >
+                          {t('↗ Intervenir', '↗ Steer now')}
+                        </text>
+                      </Show>
                       <Show when={!i() && s().queuePaused && !s().busy}>
                         <text fg={theme().link} onMouseDown={() => void send({ type: 'resumeQueue' })}>
                           {t('Reanudar', 'Resume') + ' · Ctrl ↵'}
@@ -1452,10 +1486,15 @@ export function Terminal(props: {
                     permission()
                       ? t('Hay una decisión pendiente', 'A decision is waiting')
                       : s().busy
-                        ? t(
-                            'Escribe otro mensaje · Enter para ponerlo en cola · Esc para cancelar',
-                            'Type a follow-up · Enter to queue · Esc to cancel',
-                          )
+                        ? canSteer(s())
+                          ? t(
+                              'Enter para poner en cola · Alt+S para intervenir',
+                              'Enter to queue · Alt+S to steer',
+                            )
+                          : t(
+                              'Escribe otro mensaje · Enter para ponerlo en cola · Esc para cancelar',
+                              'Type a follow-up · Enter to queue · Esc to cancel',
+                            )
                         : t(
                             'Escribe una instrucción o usa / para explorar',
                             'Type a message or use / to explore',
@@ -1465,8 +1504,13 @@ export function Terminal(props: {
                     { name: 'return', action: 'submit' },
                     { name: 'return', shift: true, action: 'newline' },
                   ]}
-                  onSubmit={submit}
+                  onSubmit={() => submit()}
                 />
+                <Show when={canSteer(s()) && hasText() && !s().images.length}>
+                  <text fg={theme().green} onMouseDown={() => submit(true)}>
+                    {compact() ? '↗ Alt S' : t('↗ Intervenir · Alt S', '↗ Steer · Alt S')}
+                  </text>
+                </Show>
                 <text fg={theme().dim} onMouseDown={() => pasteImage()}>
                   {compact() ? '+▧' : '+▧ Alt V'}
                 </text>

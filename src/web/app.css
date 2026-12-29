@@ -1128,6 +1128,30 @@ textarea::placeholder {
 .entry #sendButton[data-action='stop'] {
   color: var(--minus);
 }
+.entry #steer,
+#queue .steer {
+  color: var(--accent);
+  font-size: 13px;
+  white-space: nowrap;
+  padding-inline: 8px;
+}
+.entry #steer:hover,
+#queue .steer:hover {
+  background: var(--hover);
+}
+.intervention {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--rail);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.intervention > span:first-child {
+  font-size: 13px;
+}
 .entry #pasteImage:hover,
 .entry #pasteImage:focus-visible {
   color: var(--accent);

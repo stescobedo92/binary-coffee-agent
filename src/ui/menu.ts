@@ -10,11 +10,22 @@ import {
   type Task,
   type Todo,
 } from '../core/engine'
-import { hasChatGPT, type State, type Turn } from '../core/session'
+import { hasChatGPT, queueLimit, type State, type Turn, type Intervention } from '../core/session'
 import { title, type TabAction, type Tabs } from '../core/workspace'
 import { ago, groupOf, groupLabel, checkLabel } from '../core/review'
 
 export const modes: RunMode[] = ['ask', 'agent', 'auto']
+export function canSteer(s: State) {
+  return !!s.canSteer && s.busy && (s.history.at(-1)?.interventions?.length ?? 0) < queueLimit
+}
+export function deliveryLabel(status: Intervention['status'], lang: Language) {
+  const es = lang === 'es'
+  return {
+    pending: es ? 'Próximo paso' : 'Next step',
+    delivered: es ? 'Recibido por el agente' : 'Delivered to agent',
+    unconfirmed: es ? 'Entrega sin confirmar' : 'Delivery unconfirmed',
+  }[status]
+}
 export function sessionCount(tabs: Tabs, lang: Language) {
   const open = tabs.open.length
   const closed = tabs.sessions.length - open
@@ -215,11 +226,26 @@ function progressText(text: string, plans: Map<string, Set<string>>) {
 // Offset and task boundaries keep the original Markdown intact for copying.
 // A change of active todo can split a run even without intervening prose.
 export function turnParts(turn: Turn) {
-  const parts: (string | Task[])[] = []
+  const parts: (string | Task[] | Intervention)[] = []
   let cursor = 0
   let previous = ''
   const plans = new Map<string, Set<string>>()
-  for (const task of turn.tasks) {
+  // Use both offsets. Several tools and a new instruction can arrive with
+  // no intervening text, and the text around a delivery is separate Markdown.
+  const notes = turn.interventions ?? []
+  let next = 0
+  for (let i = 0; i <= turn.tasks.length; i++) {
+    while (next < notes.length && (notes[next]!.taskCount ?? turn.tasks.length) <= i) {
+      const note = notes[next++]!
+      const end = Math.max(cursor, Math.min(note.offset ?? turn.text.length, turn.text.length))
+      if (cursor < end) parts.push(turn.text.slice(cursor, end))
+      parts.push({ ...note })
+      previous = ''
+      plans.clear()
+      cursor = end
+    }
+    const task = turn.tasks[i]
+    if (!task) break
     const offset = Math.max(cursor, Math.min(task.offset ?? turn.text.length, turn.text.length))
     if (offset > cursor) {
       const text = turn.text.slice(cursor, offset)

@@ -5,6 +5,34 @@ import { context7Access, mcpServers } from '../src/engines/mcp'
 import { activityHeading, todoCount, toolIcon, turnParts, taskDetail } from '../src/ui/menu'
 import type { Task } from '../src/core/engine'
 
+test('steering is displayed at delivery between tools, apart from generated Markdown', () => {
+  const tasks: Task[] = ['read', 'edit'].map((name, i) => ({
+    name,
+    id: String(i),
+    status: 'done',
+    offset: 4,
+  }))
+  const note = {
+    id: crypto.randomUUID(),
+    text: 'Change the price',
+    status: 'delivered' as const,
+    offset: 4,
+    taskCount: 1,
+  }
+  expect(
+    turnParts({
+      prompt: 'Price',
+      agent: 'Developer',
+      model: { id: 'test', label: 'Test', icon: 'test', provider: 'test', context: 0 },
+      tasks,
+      text: 'ReadDone',
+      interventions: [note],
+    }),
+  ).toEqual(['Read', [tasks[0]!], note, [tasks[1]!], 'Done'])
+  expect(validAction({ type: 'steer', id: note.id })).toBe(true)
+  expect(validAction({ type: 'send', text: 'Now', steer: 'yes' })).toBe(false)
+})
+
 test('nonzero shell exits are failures even if the tool itself ran', () => {
   const content = [{ type: 'text', text: 'UnauthorizedAccessException · private details' }]
   expect(shellFailure('shell', { exit: 1 }, content)).toEqual({ exitCode: 1, issue: 'access' })

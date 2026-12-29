@@ -152,6 +152,7 @@ export class OpenCodeEngine implements Engine {
   private needsDiff = false
   private checking?: VerificationRun
   private finishing = false
+  private interventions = new Set<string>()
   private get location() {
     return { directory: this.options.directory }
   }
@@ -406,6 +407,8 @@ export class OpenCodeEngine implements Engine {
         })),
         skills: p.skill ? [{ id: p.skill.id }] : undefined,
       })
+      if (this.running && !this.finishing && !this.stopRequested)
+        this.emit({ type: 'steering', ready: true })
     } catch (error) {
       this.preparing = false
       this.current = undefined
@@ -414,7 +417,46 @@ export class OpenCodeEngine implements Engine {
     }
   }
 
+  // Steer the existing SDK execution at its next step boundary. Admission and
+  // delivery are distinct, especially when Stop races a pending instruction.
+  async steer(id: string, text: string) {
+    if (
+      !this.session ||
+      !this.running ||
+      this.preparing ||
+      this.finishing ||
+      this.checking ||
+      this.stopRequested
+    )
+      throw Error('Turn unavailable')
+    const sessionID = this.session
+    this.interventions.add(id)
+    try {
+      await this.sdk.sessions.prompt({ sessionID, id: 'msg_' + id, text, delivery: 'steer' })
+      if (!this.interventions.has(id)) return
+      if (this.finishing || !this.running || this.stopRequested) await this.withdraw(sessionID, id)
+    } catch (error) {
+      if (this.interventions.delete(id)) throw error
+    }
+  }
+  private async withdraw(sessionID: string, id: string) {
+    try {
+      await this.sdk.sessions.inbox.cancel({ sessionID, inboxID: 'msg_' + id })
+      if (this.interventions.delete(id)) this.emit({ type: 'delivery', id, delivered: false })
+    } catch {
+      // The SDK can consume an instruction just before cancellation.
+    }
+  }
   private handle(e: OpenCodeEvent) {
+    if (
+      (e.type === 'session.inbox.delivered' || e.type === 'session.inbox.cancelled') &&
+      e.data.sessionID === this.session
+    ) {
+      const id = e.data.inboxID.slice(4)
+      if (this.interventions.delete(id))
+        this.emit({ type: 'delivery', id, delivered: e.type === 'session.inbox.delivered' })
+      return
+    }
     switch (e.type) {
       case 'model.updated':
       case 'credential.updated':
@@ -600,6 +642,7 @@ export class OpenCodeEngine implements Engine {
   }
 
   private fail(error: unknown) {
+    this.interventions.clear()
     this.captures.clear()
     this.forms.clear()
     this.pending.clear()
@@ -641,6 +684,11 @@ export class OpenCodeEngine implements Engine {
 
   private async finish(sessionID: string, interrupted: boolean) {
     this.finishing = true
+    this.emit({ type: 'steering', ready: false })
+    if (this.interventions.size) {
+      await Promise.all([...this.interventions].map((id) => this.withdraw(sessionID, id)))
+      this.interventions.clear()
+    }
     // Snapshotless projects can still display edits confirmed by the tool.
     let changes = [...this.applied.values()]
     try {
@@ -718,7 +766,15 @@ export class OpenCodeEngine implements Engine {
       this.checking?.cancel()
       return
     }
-    if (this.session && this.running) await this.sdk.sessions.interrupt({ sessionID: this.session })
+    if (this.session && this.running) {
+      this.stopRequested = true
+      try {
+        await this.sdk.sessions.interrupt({ sessionID: this.session })
+      } catch (error) {
+        this.stopRequested = false
+        throw error
+      }
+    }
   }
   async reset() {
     if (this.running) throw Error('Session busy')

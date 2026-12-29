@@ -21,6 +21,8 @@ import type { Change, Connection, Model, Task } from '../core/engine'
 import {
   activity,
   activityHeading,
+  canSteer,
+  deliveryLabel,
   approvalLabel,
   authOptions,
   nextMethod,
@@ -734,11 +736,28 @@ function transcript(autoscroll = true, force = false) {
     if (inActivity && !turn.tasks.length) reply.append(meta)
     for (const [i, part] of turnParts(turn).entries()) {
       const partKey = key + '/part/' + i
-      reply.append(
-        typeof part === 'string'
-          ? renderMarkdown(markdown(part), partKey)
-          : activityRows(part, partKey, inActivity && !meta.parentElement ? meta : undefined),
+      if (typeof part === 'string') {
+        reply.append(renderMarkdown(markdown(part), partKey))
+        continue
+      }
+      if (Array.isArray(part)) {
+        reply.append(activityRows(part, partKey, inActivity && !meta.parentElement ? meta : undefined))
+        continue
+      }
+      const item = part
+      const label = deliveryLabel(item.status, state.lang)
+      const line = node(
+        'div',
+        'intervention',
+        span(item.status === 'delivered' ? 'accent' : 'muted', '↗ ' + label),
+        span('', item.text),
       )
+      if (item.status === 'unconfirmed') {
+        const recover = node('button', 'link', t('Recuperar', 'Restore draft'))
+        recover.onclick = () => insert(item.text)
+        line.append(recover)
+      }
+      reply.append(line)
     }
     if (!turn.text && !turn.tasks.length && !turn.interrupted) reply.append(span('muted', '…'))
     if (turn.interrupted) reply.append(node('small', 'muted', t('Interrumpido', 'Interrupted')))
@@ -1297,6 +1316,7 @@ function drawQueue() {
     state.active,
     state.lang,
     state.queued.map((q) => q.id),
+    canSteer(state),
     state.queuePaused,
     state.busy,
   ])
@@ -1318,6 +1338,16 @@ function drawQueue() {
         row.append(
           span('auto-send', t('Se enviará al terminar el turno', 'Sends automatically after this turn')),
         )
+      }
+      if (canSteer(state) && !item.skill && !item.images?.length) {
+        const steer = node('button', 'link steer', t('↗ Intervenir', '↗ Steer now'))
+        steer.title = t('Enviar al agente en su próximo paso', 'Send to the agent at the next step')
+        steer.onclick = () => {
+          steer.disabled = true
+          void sync({ type: 'steer', id: item.id })
+          input.focus({ preventScroll: true })
+        }
+        row.append(steer)
       }
       if (!i && state.queuePaused && !state.busy) {
         const resume = node('button', 'link resume', t('Reanudar', 'Resume') + ' · Ctrl ↵')
@@ -1473,8 +1503,20 @@ function drawStartup() {
   el('startChoices').replaceChildren(...choices)
   choices[info.preferTrust ? 0 : 1]!.focus({ preventScroll: true })
 }
+const steerButton = el<HTMLButtonElement>('steer')
+steerButton.onclick = () => void submit(true)
 function updateSendButton() {
   if (!state) return
+  steerButton.hidden =
+    !canSteer(state) ||
+    !input.value.trim() ||
+    !!state.images.length ||
+    input.value.trimStart().startsWith('/')
+  if (!steerButton.hidden) {
+    const label = t('↗ Intervenir', '↗ Steer now')
+    if (steerButton.textContent !== label) steerButton.textContent = label
+    steerButton.title = t('Enviar en el próximo paso (Alt+S)', 'Send at the next step (Alt+S)')
+  }
   const button = el<HTMLButtonElement>('sendButton')
   const stop = state.busy && !input.value.trim() && !state.images.length
   const action = stop ? 'stop' : 'submit'
@@ -1499,6 +1541,7 @@ function drawControls() {
     state.engine,
     state.loading,
     state.busy,
+    canSteer(state),
     state.mode,
     state.agent,
     state.model,
@@ -1567,7 +1610,9 @@ function paintAwaiting() {
   input.placeholder = ask
     ? t('Hay una decisión pendiente', 'A decision is waiting')
     : state.busy
-      ? t('Escribe otro mensaje · Enter para ponerlo en cola', 'Type a follow-up · Enter to queue')
+      ? canSteer(state)
+        ? t('Enter para poner en cola · Alt+S para intervenir', 'Enter to queue · Alt+S to steer')
+        : t('Escribe otro mensaje · Enter para ponerlo en cola', 'Type a follow-up · Enter to queue')
       : t('Escribe una instrucción o usa / para explorar', 'Type a message or use / to explore')
 }
 // The last turn is replaced as tools stream. Restore a focused decision on
@@ -1860,7 +1905,7 @@ function insert(text: string) {
   input.focus()
 }
 let waitingForImages = false
-async function submit() {
+async function submit(steer = false) {
   if (!state || state.loading) return
   const work = pictures.pending()
   if (work) {
@@ -1878,6 +1923,17 @@ async function submit() {
   }
   clearTimeout(draftTimer)
   const result = parse(state, input.value)
+  if (steer) {
+    if (
+      !canSteer(state) ||
+      state.images.length ||
+      typeof result === 'string' ||
+      result.type !== 'send' ||
+      result.skill
+    )
+      return
+    result.steer = true
+  }
   if (typeof result === 'string') {
     if (input.value.trim().startsWith('/')) {
       input.value = ''
@@ -2161,6 +2217,8 @@ document.addEventListener('keydown', (e) => {
   else if (key === 'Enter' && e.ctrlKey && !state.busy && state.queuePaused && e.target === input)
     void sync({ type: 'resumeQueue' })
   else if (key === 'Tab' && e.shiftKey && e.target === input) command('cycle')
+  else if (key.toLowerCase() === 's' && e.altKey && e.target === input && !steerButton.hidden)
+    void submit(true)
   else if (key === 'Enter' && !e.shiftKey && e.target === input) void submit()
   else if (
     (key === '/' && !input.value) ||

@@ -39,8 +39,16 @@ import {
 
 export type QueuedMessage = { id: string; text: string; skill?: string; images?: ImageRef[] }
 export const queueLimit = 20
+export type Intervention = {
+  id: string
+  text: string
+  status: 'pending' | 'delivered' | 'unconfirmed'
+  offset?: number
+  taskCount?: number
+}
 
 export interface Turn {
+  interventions?: Intervention[]
   prompt: string
   images?: ImageRef[]
   effort?: string
@@ -73,6 +81,7 @@ export interface State extends Catalog, ProjectLocation {
   lang: Language
   loading: boolean
   busy: boolean
+  canSteer?: boolean
   startedAt?: number
   updatedAt?: number
   thinking?: boolean
@@ -112,7 +121,8 @@ export type Action =
   | { type: 'mcp'; server: string; connect: boolean }
   | { type: 'auth'; id: string; secret?: string }
   | { type: 'cancelAuth' }
-  | { type: 'send'; text: string; skill?: string; imageIDs?: string[] }
+  | { type: 'send'; text: string; skill?: string; imageIDs?: string[]; steer?: true }
+  | { type: 'steer'; id: string }
   | { type: 'attach'; uri: string }
   | { type: 'detach'; id: string }
   | { type: 'unqueue'; id: string }
@@ -190,6 +200,8 @@ export class Session {
         target.changes = saved.changes
       }
       if (saved.interrupted && last) {
+        for (const item of last.interventions ?? [])
+          if (item.status === 'pending') item.status = 'unconfirmed'
         last.interrupted = true
         for (const task of last.tasks) if (task.status === 'running') task.status = 'failed'
       }
@@ -279,6 +291,17 @@ export class Session {
     const turn = s.history.at(-1)
     if (s.busy && ['delta', 'permission', 'task', 'finished'].includes(e.type)) s.updatedAt = Date.now()
     switch (e.type) {
+      case 'steering':
+        s.canSteer = s.busy && e.ready && !!this.engine.steer
+        break
+      case 'delivery': {
+        const item = turn?.interventions?.find((item) => item.id === e.id)
+        if (!turn || !item || item.status !== 'pending') return
+        item.status = e.delivered ? 'delivered' : 'unconfirmed'
+        item.offset = turn.text.length
+        item.taskCount = turn.tasks.length
+        break
+      }
       case 'connections':
         s.connections = e.items
         this.selectSubscriptionModel()
@@ -400,6 +423,9 @@ export class Session {
         break
       case 'finished':
         if (!s.busy) return
+        s.canSteer = false
+        for (const item of turn?.interventions ?? [])
+          if (item.status === 'pending') item.status = 'unconfirmed'
         if (turn?.timing) transition(turn.timing, s, e)
         if (turn && s.startedAt) turn.elapsedMs = Math.max(0, Date.now() - s.startedAt)
         if (turn && (e.interrupted || e.error || this.cancelling)) turn.interrupted = true
@@ -556,6 +582,33 @@ export class Session {
       })
   }
 
+  private async steer(item: QueuedMessage) {
+    const s = this.state,
+      turn = s.history.at(-1)
+    if (
+      !s.busy ||
+      !turn ||
+      !s.canSteer ||
+      this.cancelling ||
+      !this.engine.steer ||
+      item.images?.length ||
+      item.skill
+    )
+      return
+    const index = s.queued.indexOf(item)
+    if (index < 0 || (turn.interventions?.length ?? 0) >= queueLimit) return
+    s.queued.splice(index, 1)
+    if (!s.queued.length) s.queuePaused = false
+    const entry: Intervention = { id: item.id, text: item.text, status: 'pending' }
+    ;(turn.interventions ??= []).push(entry)
+    this.publish()
+    try {
+      await this.engine.steer(item.id, item.text)
+    } catch {
+      entry.status = 'unconfirmed'
+    }
+  }
+
   async dispatch(action: Action) {
     const s = this.state
     if (this.closed) return
@@ -628,6 +681,9 @@ export class Session {
         this.media.remove(image)
         s.imageError = undefined
         s.images = s.images.filter((item) => item !== image)
+      } else if (action.type === 'steer') {
+        const item = s.queued.find((q) => q.id === action.id)
+        if (item) await this.steer(item)
       } else if (action.type === 'unqueue') {
         for (const image of s.queued.find((item) => item.id === action.id)?.images ?? [])
           this.media.remove(image)
@@ -671,7 +727,9 @@ export class Session {
         s.imageError = undefined
         s.images = []
         if (!s.busy) return this.begin({ text, skill: action.skill, images }, files)
-        s.queued.push({ id: crypto.randomUUID(), text, skill: action.skill, images })
+        const item = { id: crypto.randomUUID(), text, skill: action.skill, images }
+        s.queued.push(item)
+        if (action.steer) await this.steer(item)
       } else if (this.ready && !s.busy && !this.resetInProgress) {
         switch (action.type) {
           case 'verification':

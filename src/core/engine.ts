@@ -115,6 +115,8 @@ export type Prompt = {
   language: Language
 }
 export type EngineEvent =
+  | { type: 'steering'; ready: boolean }
+  | { type: 'delivery'; id: string; delivered: boolean }
   | { type: 'connections'; items: Connection[] }
   | { type: 'auth'; prompt?: AuthPrompt; connected?: string; error?: boolean }
   | { type: 'reference'; id: string }
@@ -145,6 +147,7 @@ export interface Engine {
   setMcp?(server: string, connect: boolean): Promise<void>
   cancelAuth?(): Promise<void>
   send(prompt: Prompt): Promise<void>
+  steer?(id: string, text: string): Promise<void>
   reply(id: string, allowOnce: boolean): Promise<void>
   answer?(id: string, answers?: Answer[]): Promise<void>
   cancel(): Promise<void>
