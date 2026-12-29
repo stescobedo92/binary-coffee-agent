@@ -4,6 +4,7 @@ import { ago, checkLabel, grouped, groupLabel, groupOf } from '../core/review'
 import { localizedView } from '../engines/demo'
 import { lines, splitRows, type SplitLine } from '../ui/diff'
 import { connect } from './transport'
+import { queueLimit } from '../core/session'
 import { startupKey, startupText, type ProjectChoice } from '../core/startup'
 import { version } from '../../package.json'
 import { nextTab, title, type ViewState, type TabAction, type SessionInfo } from '../core/workspace'
@@ -103,13 +104,14 @@ async function requestAuth(action: Extract<TabAction, { type: 'auth' }>) {
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 async function saveDraft() {
   clearTimeout(draftTimer)
-  if (!state || state.startup || state.loading || state.busy || state.draft === input.value) return
+  if (!state || state.startup || state.loading || state.draft === input.value) return
   const text = input.value
   const source = state.active
   await transport.snapshot(rev, source, { type: 'draft', text })
   if (state.active === source) state.draft = text
 }
 input.addEventListener('input', () => {
+  updateSendButton()
   clearTimeout(draftTimer)
   draftTimer = setTimeout(() => void saveDraft().catch(() => {}), 130)
 })
@@ -206,7 +208,6 @@ let files: string[] = []
 let rev = -1
 let current: Menu = 'commands'
 let index = 0
-let sending = false
 let pending = false
 
 type Child = Node | string
@@ -260,7 +261,7 @@ function translate() {
 }
 
 const rawViews = new Set<string>()
-const openActivities = new Map<string, boolean>()
+const openActivities = new Map<string, { running: boolean; open: boolean }>()
 let noticeTimer: ReturnType<typeof setTimeout>
 function notify(text: string, ok: boolean) {
   const notice = el('notice')
@@ -555,12 +556,19 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
   )
   if (metadata) summary.append(metadata)
   const group = node('details', 'event', summary)
-  group.open =
-    openActivities.get(key) ??
-    (state.engine !== 'Demo' || tasks.some((task) => task.status === 'running'))
-  group.ontoggle = () => {
-    if (group.isConnected) openActivities.set(key, group.open)
+  const running = tasks.some((task) => task.status === 'running')
+  const choice = openActivities.get(key)
+  if (choice && choice.running !== running) openActivities.delete(key)
+  group.open = choice?.running === running ? choice.open : running
+  // Only remember explicit clicks/keyboard actions. A programmatic toggle
+  // during streaming must not pin a block open after the last tool finishes.
+  summary.onclick = (e) => {
+    e.preventDefault()
+    group.open = !group.open
+    openActivities.set(key, { running, open: group.open })
   }
+  const failed = tasks.filter((task) => task.status === 'failed').length
+  if (failed) summary.append(span('neg', ' · ' + failed + t(' con error', ' failed')))
   for (const task of tasks) {
     const waiting = waitingForApproval(state, task)
     const marker = span(
@@ -578,7 +586,28 @@ function activityRows(tasks: Task[], key: string, metadata?: HTMLElement) {
   return group
 }
 
-function transcript(autoscroll = true) {
+let transcriptCache: { scope: string; count: number; busy: boolean; last: string } | undefined
+function transcript(autoscroll = true, force = false) {
+  const count = state.history.length
+  const scope = [state.engine, state.active, state.lang, document.body.classList.contains('light')].join(
+    '/',
+  )
+  const prior = !force && transcriptCache?.scope === scope ? transcriptCache : undefined
+  const last = JSON.stringify([
+    state.history.at(-1),
+    state.permissions,
+    state.busy,
+    state.error,
+    state.loading,
+    !!state.model,
+  ])
+  if (prior?.count === count && prior.last === last) return
+  // A finished turn is immutable. Only the tail can still receive tokens,
+  // approvals or file edits, even when a queued turn has already started.
+  const start =
+    prior && count >= prior.count
+      ? Math.max(0, prior.count - Number(prior.busy || prior.count === count))
+      : 0
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
   const wasWaiting = log.querySelector('.decision') !== null
   const content = document.createDocumentFragment()
@@ -625,7 +654,8 @@ function transcript(autoscroll = true) {
       ),
     )
   }
-  for (const [turnIndex, turn] of state.history.entries()) {
+  for (let turnIndex = start; turnIndex < count; turnIndex++) {
+    const turn = state.history[turnIndex]!
     const prompt = span('')
     for (const part of turn.prompt.split(/(@[\w./-]+)/g))
       prompt.append(part.startsWith('@') ? span('link', part) : part)
@@ -678,17 +708,18 @@ function transcript(autoscroll = true) {
             button('deny', 'muted', t('Rechazar', 'Reject'), '  Esc'),
           ),
         )
-      } else if (state.engine === 'Demo' && !state.busy && turn.tasks.length)
-        reply.append(
-          node(
-            'div',
-            'pos',
-            changes.length
-              ? t('✓ Cambio aplicado en la simulación.', '✓ Change applied in the simulation.')
-              : t('Cambio descartado', 'Change discarded'),
-          ),
-        )
+      }
     }
+    if (state.engine === 'Demo' && (!latest || !state.busy) && turn.tasks.length)
+      reply.append(
+        node(
+          'div',
+          'pos',
+          changes.length
+            ? t('✓ Cambio aplicado en la simulación.', '✓ Change applied in the simulation.')
+            : t('Cambio descartado', 'Change discarded'),
+        ),
+      )
     if (!inActivity) reply.append(meta)
     content.append(
       node('div', 'prompt', node('b', '', '❯'), prompt),
@@ -701,7 +732,14 @@ function transcript(autoscroll = true) {
     )
   }
   if (state.error) content.append(node('div', 'error', state.error))
-  log.replaceChildren(content)
+  // Each turn owns two siblings, the prompt and the response. Keeping the
+  // prefix mounted preserves text selection, scroll positions and icons.
+  if (!start) log.replaceChildren(content)
+  else {
+    while (log.childElementCount > start * 2) log.lastElementChild!.remove()
+    log.append(content)
+  }
+  transcriptCache = { scope, count, busy: state.busy, last }
   if (autoscroll && (stick || (!wasWaiting && state.permissions.length)))
     log.scrollTop = log.scrollHeight
 }
@@ -891,7 +929,42 @@ setInterval(() => {
     if (entry.textContent !== label) entry.textContent = label
   }
 }, 30000)
+let tabKey = ''
+let sessionKey = ''
 function navigation() {
+  const entries = new Map(state.sessions.map((item) => [item.id, item]))
+  const nextTabs = JSON.stringify([
+    state.lang,
+    state.active,
+    document.body.classList.contains('light'),
+    state.open.map((id) => {
+      const item = entries.get(id)!
+      return [id, item.title, item.model?.id, item.model?.icon, item.status]
+    }),
+  ])
+  const nextSessions = JSON.stringify([
+    state.lang,
+    state.active,
+    state.sessions.map((item) => [
+      item.id,
+      item.title,
+      item.summary,
+      item.model?.id,
+      item.status,
+      item.pulls,
+      item.unread,
+      item.interrupted,
+      item.locked,
+      item.updatedAt && Math.floor(item.updatedAt / 1000),
+    ]),
+  ])
+  if (sessionKey !== nextSessions) {
+    sessionKey = nextSessions
+    el('sessionCount').textContent = String(state.sessions.length)
+    sessionList(el('tabs').querySelector('[aria-selected=true]')?.id !== 'tab-' + state.active)
+  }
+  if (tabKey === nextTabs) return
+  tabKey = nextTabs
   const tabs = el('tabs')
   const previous = el('tabs').scrollLeft
   const selected = tabs.querySelector('[aria-selected=true]')?.id
@@ -922,7 +995,6 @@ function navigation() {
     b.setAttribute('aria-controls', 'log')
     return b
   }
-  const entries = new Map(state.sessions.map((item) => [item.id, item]))
   tabs.replaceChildren(
     ...state.open.map((id) => {
       const entry = entries.get(id)!
@@ -938,8 +1010,6 @@ function navigation() {
       return tab
     }),
   )
-  el('sessionCount').textContent = String(state.sessions.length)
-  sessionList(selected !== 'tab-' + state.active)
   tabs.scrollLeft = previous
   const target = 'tab-' + state.active
   log.setAttribute('aria-labelledby', target)
@@ -968,7 +1038,7 @@ function sidebar() {
     state.model?.id,
     state.model?.context,
     state.tokens,
-    tasks,
+    tasks.filter((task) => task.server && task.status === 'running').map((task) => task.server),
     state.todos,
     state.permissions.map((p) => p.id),
     changes.map((f) => [f.file, f.additions, f.deletions]),
@@ -1139,17 +1209,63 @@ function sidebar() {
   }
 }
 
+let queueKey = ''
+function drawQueue() {
+  const queue = el('queue')
+  const key = JSON.stringify([
+    state.active,
+    state.lang,
+    state.queued.map((q) => q.id),
+    state.queuePaused,
+    state.busy,
+  ])
+  if (key === queueKey) return
+  queueKey = key
+  queue.hidden = !state.queued.length
+  queue.replaceChildren(
+    ...state.queued.map((item, i) => {
+      const label = state.queuePaused ? t('En pausa', 'Paused') : t('En cola', 'Queued')
+      const preview = span('queued-text', item.text)
+      preview.title = item.text
+      const row = node(
+        'div',
+        'queued',
+        span(i ? 'quiet' : 'accent', (i ? '↳' : label) + ' ' + (i + 1) + '/' + state.queued.length),
+        preview,
+      )
+      if (!i && state.queuePaused && !state.busy) {
+        const resume = node('button', 'link', t('Reanudar', 'Resume'))
+        resume.onclick = () => {
+          void sync({ type: 'resumeQueue' })
+          input.focus({ preventScroll: true })
+        }
+        row.append(resume)
+      }
+      const remove = node('button', 'remove muted', '×')
+      remove.title = t('Quitar de la cola', 'Remove from queue')
+      remove.setAttribute('aria-label', remove.title + ' · ' + (i + 1))
+      remove.onclick = () => {
+        void sync({ type: 'unqueue', id: item.id })
+        input.focus({ preventScroll: true })
+      }
+      row.append(remove)
+      return row
+    }),
+  )
+}
+
 let clock: ReturnType<typeof setInterval> | undefined
 function progress() {
   const bar = el('activity')
-  bar.hidden = !state.busy
+  if (bar.hidden === state.busy) bar.hidden = !state.busy
   if (!state.busy) {
     clearInterval(clock)
     clock = undefined
     return
   }
   for (const time of log.querySelectorAll<HTMLElement>('[data-started]')) {
-    time.textContent = duration(Date.now() - Number(time.dataset.started))
+    const value = duration(Date.now() - Number(time.dataset.started))
+    if (value !== time.textContent) time.textContent = value
   }
   const { label, info } = activity(state)
   const phase = el('phase')
@@ -1264,14 +1380,48 @@ function drawStartup() {
   el('startChoices').replaceChildren(...choices)
   choices[info.preferTrust ? 0 : 1]!.focus({ preventScroll: true })
 }
-function draw() {
-  startup.hidden = !state.startup
-  workspaceFrame.hidden = !!state.startup
-  if (state.startup) return drawStartup()
-  translate()
-  progress()
-  navigation()
+function updateSendButton() {
+  if (!state) return
+  const button = el<HTMLButtonElement>('sendButton')
+  const stop = state.busy && !input.value.trim()
+  const action = stop ? 'stop' : 'submit'
+  const title = stop
+    ? t('Detener turno', 'Stop turn')
+    : state.busy
+      ? t('Poner en cola (Enter)', 'Queue message (Enter)')
+      : t('Enviar (Enter)', 'Send (Enter)')
+  if (button.dataset.action !== action) {
+    button.dataset.action = action
+    button.replaceChildren(symbolIcon(stop ? 'stop' : 'send'))
+  }
+  if (button.title !== title) button.title = title
+  const label = state.busy ? title : t('Enviar', 'Send')
+  if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label)
+}
+let chromeKey = ''
+function drawControls() {
   const repos = state.repositories ?? []
+  const key = JSON.stringify([
+    state.lang,
+    state.engine,
+    state.loading,
+    state.busy,
+    state.mode,
+    state.agent,
+    state.model,
+    state.effort,
+    state.workspace,
+    state.path,
+    state.branch,
+    repos,
+    state.canActivate,
+    state.connections,
+    state.models.length,
+    document.body.classList.contains('light'),
+  ])
+  if (chromeKey === key && input.disabled === state.loading) return
+  chromeKey = key
+  translate()
   const primary = repos[0]
   el('workspace').textContent = primary?.name ?? state.workspace
   el('branchName').textContent = state.branch || primary?.branch || t('Sin Git', 'No Git')
@@ -1313,10 +1463,27 @@ function draw() {
   el('effort').textContent = '/effort ' + effortLabel(state) + ' ▾'
   el<HTMLButtonElement>('effort').disabled = state.busy
   el('effort').title = t('Esfuerzo del modelo', 'Model effort')
-  input.disabled = state.busy || state.loading
-  if (state.busy) input.placeholder = t('Esc para cancelar', 'Esc to cancel')
+  input.disabled = state.loading
+  if (state.busy) {
+    input.placeholder = t(
+      'Escribe otro mensaje · Enter para ponerlo en cola',
+      'Type a follow-up · Enter to queue',
+    )
+  }
+}
+function draw() {
+  if (startup.hidden === !!state.startup) startup.hidden = !state.startup
+  if (workspaceFrame.hidden !== !!state.startup) workspaceFrame.hidden = !!state.startup
+  if (state.startup) return drawStartup()
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 55
+  drawControls()
+  updateSendButton()
+  progress()
+  navigation()
+  drawQueue()
   transcript()
   drawQuestions()
+  if (stick) log.scrollTop = log.scrollHeight
   sidebar()
   if (dialog.open) list()
 }
@@ -1341,7 +1508,8 @@ async function sync(action?: TabAction) {
     }
     const signedIn = state?.auth && data.state.connected && !data.state.auth
     if (first) input.value = data.state.draft ?? ''
-    const focus = !state || state.busy || state.loading || switched
+    const focus = !state || input.disabled || switched
+    const started = !state?.busy && data.state.busy
     if (switched) {
       offsets.set(state.active, log.scrollTop)
       input.value = data.state.draft ?? ''
@@ -1359,6 +1527,10 @@ async function sync(action?: TabAction) {
     files = data.files
     document.body.classList.toggle('no-motion', !data.motion)
     draw()
+    if (transport.live && started && !pending) {
+      clearTimeout(watchTimer)
+      watchTimer = setTimeout(watch, 30)
+    }
     if (signedIn && dialog.open && current === 'connect') command('models')
     if (switched) log.scrollTop = offsets.get(state.active) ?? log.scrollHeight
     else if (newTurn) log.scrollTop = log.scrollHeight
@@ -1478,11 +1650,12 @@ function choose(item: Choice | undefined) {
 }
 function insert(text: string) {
   input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end')
+  updateSendButton()
   void saveDraft()
   input.focus()
 }
 async function submit() {
-  if (!state || sending || state.busy || state.loading) return
+  if (!state || state.loading) return
   if (!input.value.trim()) {
     if (!state.model) command('connect')
     return
@@ -1492,12 +1665,18 @@ async function submit() {
   if (typeof result === 'string') {
     if (input.value.trim().startsWith('/')) {
       input.value = ''
+      updateSendButton()
       void saveDraft()
     }
     command(result)
     return
   }
   if (result.type === 'mode' || result.type === 'effort') {
+    if (state.busy)
+      return notify(
+        t('Espera a que termine el turno para cambiarlo.', 'Change this after the current turn.'),
+        false,
+      )
     input.value = ''
     await saveDraft()
     await sync(result)
@@ -1505,19 +1684,28 @@ async function submit() {
   }
   if (!state.model) return command('models')
   if (!state.agent || input.value.length > 64000) return
-  const before = state.history.length
-  const tab = state.active
-  sending = true
+  if (state.busy && state.queued.length >= queueLimit)
+    return notify(
+      t(
+        'La cola está llena. Quita un mensaje para continuar.',
+        'Queue full. Remove a message to continue.',
+      ),
+      false,
+    )
+  // Never clear the editor in a response callback: the user may already
+  // have typed the next message, or switched sessions.
+  input.value = ''
+  updateSendButton()
+  input.focus({ preventScroll: true })
   await sync(result)
-  sending = false
-  if (state.active === tab && state.history.length > before) input.value = ''
 }
 
 function command(key: string, file?: string) {
   if (!state) return
   if (key === 'sessions') return toggleBoard(infoPanel.dataset.section !== 'sessions')
   if (isMenu(key)) {
-    if (state.busy && !['sessions', 'commands', 'repos'].includes(key)) return
+    if (state.busy && !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions'].includes(key))
+      return notify(t('Disponible cuando termine el turno.', 'Available after this turn.'), false)
     current = key
     if (key === 'connect') authSelection.clear()
     query.value = ''
@@ -1528,12 +1716,17 @@ function command(key: string, file?: string) {
   }
   const ask = state.permissions[0]
   switch (key) {
+    case 'stop':
+      if (state.busy) void sync({ type: 'cancel' })
+      input.focus({ preventScroll: true })
+      break
     case 'submit':
       void submit()
       break
     case 'allow':
     case 'deny':
       if (ask) void sync({ type: 'reply', id: ask.id, allow: key === 'allow' })
+      input.focus({ preventScroll: true })
       break
     case 'language':
       void sync({ type: 'lang', value: state.lang === 'es' ? 'en' : 'es' })
@@ -1559,7 +1752,7 @@ function command(key: string, file?: string) {
         shell.classList.remove('show-side')
         const latest = () => boxes().findLast((box) => box.dataset.file === file)
         const id = latest()?.dataset.changeKey
-        if (id && foldedCode.delete(id)) transcript(false)
+        if (id && foldedCode.delete(id)) transcript(false, true)
         latest()?.scrollIntoView({ block: 'center' })
       } else {
         const ids = boxes().map((box) => box.dataset.changeKey!)
@@ -1568,7 +1761,7 @@ function command(key: string, file?: string) {
           if (expand) foldedCode.delete(id)
           else foldedCode.add(id)
         }
-        transcript()
+        transcript(true, true)
       }
       break
     }
@@ -1710,6 +1903,7 @@ document.addEventListener('keydown', (e) => {
 })
 input.maxLength = 64000
 input.disabled = true
+let watchTimer: ReturnType<typeof setTimeout>
 async function watch() {
   if (!pending) {
     pending = true
@@ -1717,12 +1911,12 @@ async function watch() {
     pending = false
   }
   if (transport.live)
-    setTimeout(
+    watchTimer = setTimeout(
       watch,
       state?.startup?.phase === 'ask'
         ? 750
         : state?.busy || state?.loading || state?.authBusy || state?.auth
-          ? 110
+          ? 80
           : 750,
     )
 }

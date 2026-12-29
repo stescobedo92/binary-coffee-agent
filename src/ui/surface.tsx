@@ -91,6 +91,8 @@ export function Surface(props: {
   fallback: () => void
 }) {
   const renderer = useRenderer()
+  // Windows Terminal can pin each Sixel to the top of the screen in display
+  // mode. Always deliver one complete placement, including during startup.
   const [data, setData] = createSignal(props.first)
   const bridge = props.child
   bridge.frame = (frame) => setData(frame)

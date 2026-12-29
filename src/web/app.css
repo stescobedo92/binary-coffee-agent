@@ -862,6 +862,40 @@ main {
   color: var(--txt);
   font: inherit;
 }
+#queue {
+  flex: none;
+  max-height: min(12vh, 106px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--dim);
+}
+#queue .queued {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 2px 0;
+  min-height: 32px;
+}
+#queue .queued span:first-child {
+  flex: none;
+}
+#queue .queued-text {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#queue button {
+  flex: none;
+  min-width: 26px;
+  min-height: 26px;
+}
+#queue .remove:hover {
+  color: var(--minus);
+}
 #activity:not([hidden]) {
   display: flex;
   align-items: center;
@@ -977,6 +1011,9 @@ textarea::placeholder {
 .entry button {
   color: var(--dim);
   padding: 4px;
+}
+.entry #sendButton[data-action='stop'] {
+  color: var(--minus);
 }
 .settings {
   display: flex;

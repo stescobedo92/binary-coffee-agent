@@ -13,6 +13,36 @@ const init = async (preferred?: string) => {
   return app
 }
 
+test('follow-ups are isolated, ordered and do not erase the next draft', async () => {
+  const app = new Workspace(new DemoEngine(), { workspace: '.', branch: '' }, 'en', demoModel)
+  await app.start()
+  try {
+    for (const text of ['first', 'remove', 'second', 'third']) await app.dispatch({ type: 'send', text })
+    const request = app.state.permissions[0]!
+    expect(app.state.history).toHaveLength(1)
+    expect(app.state.queued.map((q) => q.text)).toEqual(['remove', 'second', 'third'])
+    await app.dispatch({ type: 'unqueue', id: app.state.queued[0]!.id })
+    app.setDraft('not submitted')
+    await app.dispatch({ type: 'new' })
+    expect(app.state.queued).toHaveLength(0)
+    await app.dispatch({ type: 'select', id: '1' })
+    await app.dispatch({ type: 'reply', id: request.id, allow: true })
+    expect(app.state.permissions[0]?.id).not.toBe(request.id)
+    expect(app.state.history.map((t) => t.prompt)).toEqual(['first', 'second'])
+    expect(app.state.draft).toBe('not submitted')
+    await app.dispatch({ type: 'cancel' })
+    expect(app.state.queuePaused).toBe(true)
+    expect(app.state.busy).toBe(false)
+    await app.dispatch({ type: 'resumeQueue' })
+    expect(app.state.history.map((t) => t.prompt)).toEqual(['first', 'second', 'third'])
+    expect(app.state.draft).toBe('not submitted')
+    expect(app.state.queued).toHaveLength(0)
+    expect(app.state.busy).toBe(true)
+  } finally {
+    await app.close()
+  }
+})
+
 describe('selection and authorization', () => {
   test('sign-in is reachable before selection and focuses the connected provider without sending', async () => {
     const app = await init()

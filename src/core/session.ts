@@ -25,6 +25,9 @@ import {
 } from './engine'
 import type { SavedSession } from './snapshot'
 
+export type QueuedMessage = { id: string; text: string; skill?: string }
+export const queueLimit = 20
+
 export interface Turn {
   prompt: string
   effort?: string
@@ -67,6 +70,8 @@ export interface State extends Catalog, ProjectLocation {
   changes: Change[]
   error?: string
   draft: string
+  queued: QueuedMessage[]
+  queuePaused: boolean
   connections: Connection[]
   auth?: AuthPrompt
   authBusy?: boolean
@@ -83,6 +88,8 @@ export type Action =
   | { type: 'auth'; id: string; secret?: string }
   | { type: 'cancelAuth' }
   | { type: 'send'; text: string; skill?: string }
+  | { type: 'unqueue'; id: string }
+  | { type: 'resumeQueue' }
   | { type: 'reply'; id: string; allow: boolean }
   | { type: 'answer'; id: string; answers?: Answer[] }
   | { type: 'model' | 'agent' | 'mode' | 'lang' | 'effort'; value: string }
@@ -100,6 +107,8 @@ export class Session {
   private previousModel?: Model
   private activeTodo?: string
   private resetInProgress = false
+  private cancelling = false
+  private closed = false
   constructor(
     readonly engine: Engine,
     location: ProjectLocation,
@@ -127,6 +136,8 @@ export class Session {
       todos: [],
       changes: [],
       draft: '',
+      queued: [],
+      queuePaused: false,
       connections: [],
     }
     if (saved) {
@@ -159,6 +170,9 @@ export class Session {
         history: saved.history,
         changes: latestChanges(saved.history),
         draft: saved.draft,
+        queued: saved.queued ?? [],
+        // Approval settings and project trust can change across launches.
+        queuePaused: !!saved.queued?.length,
       })
     }
   }
@@ -177,6 +191,7 @@ export class Session {
       history,
       todos: this.state.todos,
       draft,
+      queued: this.state.queued.length ? this.state.queued : undefined,
       reference: this.reference,
       interrupted: busy,
     }
@@ -220,6 +235,7 @@ export class Session {
   }
 
   private receive(e: EngineEvent) {
+    if (this.closed) return
     const s = this.state
     const turn = s.history.at(-1)
     if (s.busy && ['delta', 'permission', 'task', 'finished'].includes(e.type)) s.updatedAt = Date.now()
@@ -334,11 +350,12 @@ export class Session {
         }
         break
       case 'finished':
+        if (!s.busy) return
         if (turn && s.startedAt) turn.elapsedMs = Math.max(0, Date.now() - s.startedAt)
-        if (turn && (e.interrupted || e.error)) {
-          turn.interrupted = true
-          for (const task of turn.tasks) if (task.status === 'running') task.status = 'failed'
-        }
+        if (turn && (e.interrupted || e.error || this.cancelling)) turn.interrupted = true
+        for (const task of turn?.tasks ?? []) if (task.status === 'running') task.status = 'failed'
+        if (s.queued.length && turn?.interrupted) s.queuePaused = true
+        this.cancelling = false
         s.startedAt = undefined
         s.thinking = false
         s.busy = false
@@ -346,6 +363,7 @@ export class Session {
         s.permissions = []
         s.questions = []
         this.deciding.clear()
+        if (s.queued.length && !s.queuePaused && this.advance()) return
         break
     }
     this.publish()
@@ -365,8 +383,67 @@ export class Session {
     }
   }
 
+  // Send exactly one prompt at a time. The engine releases the session before
+  // emitting finished. Starting the next turn here avoids a transient idle UI.
+  private advance() {
+    const s = this.state
+    const next = s.queued[0]
+    if (!next || s.busy || this.closed) return false
+    if (!s.model || !s.agent || (next.skill && !s.skills.some((sk) => sk.id === next.skill))) {
+      s.queuePaused = true
+      s.error =
+        s.lang === 'es'
+          ? 'Cola pausada. Revisa el modelo, agente o skill disponible.'
+          : 'Queue paused. Check the available model, agent or skill.'
+      return false
+    }
+    s.queuePaused = false
+    s.queued.shift()
+    this.begin(next)
+    return true
+  }
+
+  private begin({ text, skill }: Pick<QueuedMessage, 'text' | 'skill'>) {
+    const s = this.state
+    const { model, agent, effort, mode, lang } = s
+    if (!model || !agent) return
+    // A follow-up can be unrelated to the previous plan.
+    this.activeTodo = undefined
+    s.error = undefined
+    s.busy = true
+    s.startedAt = Date.now()
+    s.updatedAt = s.startedAt
+    const turn: Turn = {
+      prompt: text,
+      effort: effort ?? model.defaultEffort,
+      mode: executionMode(mode),
+      agent: agent.name,
+      model,
+      text: '',
+      tasks: [],
+    }
+    s.history.push(turn)
+    this.publish()
+    // Acknowledge admission without blocking the keyboard on SDK setup or I/O.
+    void this.engine
+      .send({
+        text,
+        effort,
+        auto: mode === 'auto',
+        model,
+        mode: executionMode(mode),
+        agent,
+        skill: s.skills.find((sk) => sk.id === skill),
+        language: lang,
+      })
+      .catch((error) => {
+        if (s.history.at(-1) === turn) this.receive({ type: 'finished', error: message(error) })
+      })
+  }
+
   async dispatch(action: Action) {
     const s = this.state
+    if (this.closed) return
     try {
       if (action.type === 'lang') {
         if (action.value === 'es' || action.value === 'en') s.lang = action.value
@@ -399,7 +476,36 @@ export class Session {
           throw error
         }
       } else if (action.type === 'cancel') {
-        if (s.busy) await this.engine.cancel()
+        if (!s.busy || this.cancelling) return
+        this.cancelling = true
+        try {
+          await this.engine.cancel()
+        } catch (error) {
+          this.cancelling = false
+          throw error
+        }
+      } else if (action.type === 'unqueue') {
+        s.queued = s.queued.filter((item) => item.id !== action.id)
+        if (!s.queued.length) s.queuePaused = false
+      } else if (action.type === 'resumeQueue') {
+        if (
+          !this.ready ||
+          !s.queuePaused ||
+          this.resetInProgress ||
+          s.auth ||
+          s.authBusy ||
+          this.advance()
+        )
+          return
+      } else if (action.type === 'send') {
+        const text = safeText(action.text).trim()
+        if (!this.ready || this.resetInProgress || !text || !s.model || !s.agent || text.length > 64000)
+          return
+        if (action.skill && !s.skills.some((sk) => sk.id === action.skill)) return
+        if (s.busy && s.queued.length >= queueLimit) return
+        s.draft = ''
+        if (!s.busy) return this.begin({ text, skill: action.skill })
+        s.queued.push({ id: crypto.randomUUID(), text, skill: action.skill })
       } else if (this.ready && !s.busy && !this.resetInProgress) {
         switch (action.type) {
           case 'mcp': {
@@ -483,6 +589,8 @@ export class Session {
             }
             Object.assign(s, {
               history: [],
+              queued: [],
+              queuePaused: false,
               todos: [],
               questions: [],
               changes: [],
@@ -492,43 +600,6 @@ export class Session {
             })
             this.reference = undefined
             break
-          case 'send': {
-            const text = safeText(action.text).trim()
-            if (!text || !s.model || !s.agent || text.length > 64000) return
-            const skill = s.skills.find((sk) => sk.id === action.skill)
-            if (action.skill && !skill) return
-            // A follow-up can be unrelated to the previous plan.
-            this.activeTodo = undefined
-            s.error = undefined
-            s.busy = true
-            s.startedAt = Date.now()
-            s.updatedAt = s.startedAt
-            s.draft = ''
-            s.history.push({
-              prompt: text,
-              effort: s.effort ?? s.model.defaultEffort,
-              mode: executionMode(s.mode),
-              agent: s.agent.name,
-              model: s.model,
-              text: '',
-              tasks: [],
-            })
-            this.publish()
-            try {
-              await this.engine.send({
-                text,
-                effort: s.effort,
-                auto: s.mode === 'auto',
-                model: s.model,
-                mode: executionMode(s.mode),
-                agent: s.agent,
-                skill,
-                language: s.lang,
-              })
-            } catch (error) {
-              this.receive({ type: 'finished', error: message(error) })
-            }
-          }
         }
       }
     } catch (error) {
@@ -537,10 +608,12 @@ export class Session {
     this.publish()
   }
   close() {
+    this.closed = true
     this.listeners.clear()
     return this.engine.close()
   }
   async remove() {
+    this.closed = true
     this.listeners.clear()
     try {
       if (this.reference) await this.engine.remove?.(this.reference)

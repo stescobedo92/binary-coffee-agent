@@ -170,9 +170,11 @@ export function activity(s: State, now = Date.now()) {
         ? t('Ejecutando', 'Running')
         : s.thinking
           ? t('Pensando', 'Thinking')
-          : turn?.text
-            ? t('Escribiendo', 'Writing')
-            : t('Preparando', 'Brewing')
+          : tasks.length && !turn?.text
+            ? t('Esperando al modelo', 'Waiting for model')
+            : turn?.text
+              ? t('Escribiendo', 'Writing')
+              : t('Preparando', 'Brewing')
   const info = [
     running && taskName(running),
     tasks.length ? tasks.filter((x) => x.status !== 'running').length + '/' + tasks.length : '',

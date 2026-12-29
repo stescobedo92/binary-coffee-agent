@@ -3,7 +3,7 @@
 import { bindAuth, localBrowser, restrict } from './browser.mjs'
 // Keep the browser sandbox and its temporary profile independent of Bun.
 export function connectSurface(child) {
-  let browser, page, timer, steam
+  let browser, page, capture, timer
   let dirty = false,
     painting = false,
     closed = false
@@ -14,7 +14,6 @@ export function connectSurface(child) {
     if (closed) return
     closed = true
     clearTimeout(timer)
-    clearInterval(steam)
     for (const finish of copies.values()) finish(false)
     await browser?.close().catch(() => {})
     if (child.connected) child.send({ type: 'fallback' }, () => {})
@@ -23,33 +22,33 @@ export function connectSurface(child) {
   function schedule() {
     if (closed) return
     dirty = true
-    if (!painting && !timer) timer = setTimeout(paint, 16)
+    if (!painting && !timer) timer = setTimeout(paint, 8)
   }
   async function paint() {
     timer = undefined
-    if (!page || closed || painting) return
+    if (!capture || closed || painting) return
     painting = true
     dirty = false
+    const timeout = setTimeout(stop, 4500)
     try {
-      const png = await page.screenshot({
-        type: 'png',
-        scale: 'device',
-        timeout: 4500,
-        caret: 'initial',
+      // Capture the compositor's surface directly. Chromium already returns
+      // base64, the IPC format, so no intermediate PNG buffer is needed.
+      const { data: png } = await capture.send('Page.captureScreenshot', {
+        format: 'png',
+        optimizeForSpeed: true,
       })
-      if (!last?.equals(png)) {
+      if (!closed && png !== last) {
         last = png
 
         if (child.connected)
           await new Promise((resolve, reject) =>
-            child.send({ type: 'frame', png: png.toString('base64') }, (error) =>
-              error ? reject(error) : resolve(),
-            ),
+            child.send({ type: 'frame', png }, (error) => (error ? reject(error) : resolve())),
           )
       }
     } catch {
       return stop()
     } finally {
+      clearTimeout(timeout)
       painting = false
     }
     if (dirty) schedule()
@@ -96,6 +95,7 @@ export function connectSurface(child) {
 
     await page.goto(url, { timeout: 8000 })
     await page.waitForSelector('#startup:not([hidden]), #tabs [aria-selected=true]', { timeout: 8000 })
+    capture = await context.newCDPSession(page)
     await page.exposeFunction('refreshTerminal', schedule)
     await page.evaluate(async (motion) => {
       await document.fonts.ready
@@ -116,17 +116,19 @@ export function connectSurface(child) {
       })
       for (const name of ['scroll', 'input', 'focusin', 'focusout', 'load'])
         document.addEventListener(name, notify, true)
-      // CSS animation frames do not trigger DOM mutations. Only the launch
-      // animation needs faster refreshes than the small composer icon.
+      // Progress and input events already advance animations while working.
+      // Don't send extra full Sixel frames just to animate the status icon.
       const startup = document.querySelector('#startup')
-      if (motion && startup && !startup.hidden) {
-        const refresh = setInterval(() => {
-          if (startup.hidden) clearInterval(refresh)
-          else notify()
-        }, 100)
+      const activity = document.querySelector('#activity')
+      if (motion) {
+        function animate() {
+          const launching = startup && !startup.hidden
+          if (launching || activity?.hidden) notify()
+          setTimeout(animate, launching ? 140 : 480)
+        }
+        animate()
       }
     }, motion)
-    if (motion) steam = setInterval(schedule, 380)
   }
   async function handle(input) {
     switch (input.type) {

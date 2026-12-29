@@ -159,6 +159,20 @@ async function testAgent() {
     assert.match(await page.locator('.service.waiting').innerText(), /cafe/)
     assert.equal(await page.locator('.service.in-use').count(), 0)
     assert.match(await page.locator('#phase').innerText(), /Esperando permiso/)
+    const editor = page.locator('#prompt')
+    const submit = page.locator('#sendButton')
+    const first = await page.locator('.response').first().elementHandle()
+    assert.equal(await editor.isEnabled(), true)
+    assert.equal(await submit.getAttribute('data-action'), 'stop')
+    await editor.fill('Revisa los pasos')
+    await page.locator('#sendButton[data-action=submit]').click()
+    await page.locator('#queue .queued').waitFor()
+    assert.equal(await submit.getAttribute('data-action'), 'stop')
+    await editor.fill('Borrador en curso')
+    await page.locator('#queue .remove').click()
+    await page.locator('#queue').waitFor({ state: 'hidden' })
+    assert.equal(await editor.inputValue(), 'Borrador en curso')
+    assert.equal(await page.locator('.event[open]').count(), 1)
     const moreSkills = await page.locator('#panel-skills > button').first().count()
     if (moreSkills) {
       const more = await page.locator('#panel-skills > button').boundingBox()
@@ -174,7 +188,13 @@ async function testAgent() {
       await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpRunning.png') })
     await page.locator('.answer', { hasText: 'Costa Rica' }).waitFor()
 
-    await page.waitForSelector('.step.done')
+    await page.waitForSelector('.step.done', { state: 'attached' })
+    assert.equal(await page.locator('.event[open]').count(), 0)
+    assert.equal(await first.evaluate((el) => el.isConnected), true)
+    assert.equal(await editor.inputValue(), 'Borrador en curso')
+    console.log(
+      'PASS editable prompt and stop/send during MCP approval, automatic folding, previous reply retained',
+    )
     assert.equal(await page.locator('.service.in-use').count(), 0)
     if (process.env.BNCF_SHOTS)
       await page.screenshot({ path: join(process.env.BNCF_SHOTS, 'McpResult.png') })
@@ -188,7 +208,7 @@ async function testAgent() {
     assert.equal(await form.locator('input:checked').count(), 1)
     await page.keyboard.press('Control+Enter')
     await page.waitForSelector('#questions[hidden]', { state: 'attached' })
-    await page.waitForSelector('#prompt:enabled')
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
     assert.equal(await page.locator('#log .error').count(), 0)
     assert.equal(await page.locator('.response').last().locator('.step.done').count(), 1)
     await page.locator('#prompt').fill('Edición de interfaz')
@@ -198,7 +218,7 @@ async function testAgent() {
     const headline = page.locator('.response').nth(3).locator('.event summary')
     assert.match(await headline.innerText(), /Actualizar el saludo · 2 acciones.*bean/s)
     await page.locator('[data-action=allow]').click()
-    await page.waitForSelector('#prompt:enabled')
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
     const edited = page.locator('.response').nth(3)
     const file = edited.locator('.patch[data-file] .file')
     await file.click()
@@ -208,7 +228,7 @@ async function testAgent() {
     await page.locator('#prompt').fill('Solo explica el cambio')
     await page.keyboard.press('Enter')
     await page.locator('.response').nth(4).locator('.answer').waitFor()
-    await page.waitForSelector('#prompt:enabled')
+    await page.waitForSelector('#activity[hidden]', { state: 'attached' })
     assert.equal(await page.locator('#log .patch[data-file]').count(), 1)
     assert.equal(await file.getAttribute('aria-expanded'), 'false')
     assert.equal(await page.locator('.response').last().locator('.patch').count(), 0)
@@ -225,11 +245,15 @@ async function testAgent() {
     )
     await page.locator('[data-action=showDiff]').click()
     assert.equal(await file.getAttribute('aria-expanded'), 'true')
+    assert.equal(await edited.locator('.event[open]').count(), 0)
     await headline.click()
     await page.locator('[data-lang=en]').click()
     await page.waitForSelector('html[lang=en]')
     assert.match(await headline.innerText(), /Actualizar el saludo · 2 actions.*bean/s)
-    assert.equal(await edited.locator('.event[open]').count(), 0)
+    assert.equal(await edited.locator('.event[open]').count(), 1)
+    await editor.fill('Comprueba la cola')
+    await editor.press('Enter')
+    await page.locator('.response').nth(5).locator('.answer').waitFor()
     console.log('PASS task name, action count, model, folding and language changes')
     console.log('PASS follow-up below the previous diff, autoscroll and Changes link')
   } finally {
@@ -463,7 +487,7 @@ try {
     assert.match(await p.locator('#metrics').innerText(), /Test filters · 2\/3 · \d+s · ↓ 447 tokens/)
     assert.ok(await p.locator('#activity .brand-mark').evaluate((el) => el.getAnimations().length > 0))
     await snap('Active')
-    await p.unroute('**/state?*', progress)
+    await p.unrouteAll({ behavior: 'wait' })
     const overflow = async (route) => {
       const response = await route.fetch()
       if (response.status() !== 200) return route.fulfill({ response })
@@ -489,6 +513,8 @@ try {
     await p.route('**/state?*', overflow)
     await p.reload()
     await p.locator('#phase', { hasText: 'Thinking' }).waitFor()
+    assert.equal(await p.locator('.event[open]').count(), 0)
+    await p.locator('.event summary').click()
     for (const id of ['tasksList', 'changesList', 'mcpList', 'skillsList', 'sessionList', 'log']) {
       assert.ok(
         await p.locator('#' + id).evaluate((list) => {
@@ -503,7 +529,7 @@ try {
         id + ' must have a usable scrollbar',
       )
     }
-    await p.unroute('**/state?*', overflow)
+    await p.unrouteAll({ behavior: 'wait' })
     console.log('PASS thinking phase and independent scrollbars for all panels')
     await p.addInitScript(() => {
       window.copyCoffee = async (text) => {

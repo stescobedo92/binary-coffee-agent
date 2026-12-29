@@ -44,7 +44,7 @@ function toolDetail(name: string, input: Record<string, unknown>) {
 
 const instructions: Record<Mode, string> = {
   agent:
-    'Use available workspace tools and relevant MCP tools to carry out the requested task. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
+    'Use available workspace tools and relevant MCP tools to carry out the requested task. Run independent read-only checks in parallel. Use bounded, non-interactive probes and avoid repeating a timed-out command unchanged. For multi-step work, use todowrite to create and maintain a concise list of user-facing deliverables. Mark the current item in_progress before working on it, and complete it only after verification. Do not list individual tool calls or thinking steps as tasks. Check the result and report what actually ran. Respect the permission decisions of the user.',
   ask: 'Answer in chat using the conversation only. Do not invoke tools or claim to have run commands or edited files.',
 }
 
@@ -135,6 +135,9 @@ export class OpenCodeEngine implements Engine {
   private tools = new Map<string, { name: string; server?: string; todos?: Todo[] }>()
   private forms = new Map<string, NonNullable<ReturnType<typeof questionForm>>>()
   private running = false
+  private preparing = false
+  private stopRequested = false
+  private usedTools = false
   private get location() {
     return { directory: this.options.directory }
   }
@@ -299,6 +302,9 @@ export class OpenCodeEngine implements Engine {
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
     this.running = true
+    this.usedTools = false
+    this.preparing = true
+    this.stopRequested = false
     try {
       const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
       const agent = p.agent.id
@@ -316,7 +322,14 @@ export class OpenCodeEngine implements Engine {
         await this.sdk.sessions.update({ sessionID, permissions: permissions(p.mode) })
         if (this.current?.agent.id !== p.agent.id || this.current?.mode !== p.mode)
           await this.sdk.sessions.switchAgent({ sessionID, agent })
-        await this.sdk.sessions.switchModel({ sessionID, model })
+        if (
+          this.current?.model.id !== model.id ||
+          this.current.model.provider !== model.providerID ||
+          this.current.effort !== model.variant ||
+          this.current.agent.id !== agent ||
+          this.current.mode !== p.mode
+        )
+          await this.sdk.sessions.switchModel({ sessionID, model })
       }
       if (this.current?.language !== p.language) {
         await this.sdk.experimental.session.instructions.entry.put({
@@ -336,12 +349,20 @@ export class OpenCodeEngine implements Engine {
         })
       this.tools.clear()
       this.current = p
+      this.preparing = false
+      if (this.stopRequested) {
+        this.running = false
+        this.emit({ type: 'finished', interrupted: true })
+        return
+      }
       await this.sdk.sessions.prompt({
         sessionID: this.session,
         text: p.text,
         skills: p.skill ? [{ id: p.skill.id }] : undefined,
       })
     } catch (error) {
+      this.preparing = false
+      this.current = undefined
       this.running = false
       throw error
     }
@@ -450,6 +471,7 @@ export class OpenCodeEngine implements Engine {
         this.emit({ type: 'delta', text: safeText(e.data.delta) })
         break
       case 'session.tool.input.started': {
+        this.usedTools = true
         const name = safeText(e.data.name)
         const tool = { name, server: mcpOwner(name, this.servers) }
         this.tools.set(e.data.id, tool)
@@ -529,7 +551,7 @@ export class OpenCodeEngine implements Engine {
     // Snapshotless projects can still display edits confirmed by the tool.
     let changes = [...this.applied.values()]
     try {
-      const files = await this.sdk.sessions.diff({ sessionID })
+      const files = this.usedTools ? await this.sdk.sessions.diff({ sessionID }) : []
       if (files.length)
         changes = files.map((f) => ({
           file: safeText(f.file),
@@ -594,6 +616,10 @@ export class OpenCodeEngine implements Engine {
     }
   }
   async cancel() {
+    if (this.preparing) {
+      this.stopRequested = true
+      return
+    }
     if (this.session && this.running) await this.sdk.sessions.interrupt({ sessionID: this.session })
   }
   async reset() {

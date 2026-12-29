@@ -45,9 +45,18 @@ test('render, model picker, keyboard, language and permission', async () => {
     keyboard.pressEnter()
     await Bun.sleep(20)
     expect(await frame()).toContain('Allow once')
+    expect(await frame()).toContain('■')
+    await keyboard.typeText('Follow up')
+    expect(await frame()).not.toContain('■')
+    keyboard.pressEnter()
+    expect(await frame()).toContain('Queued 1/1')
+    await app.dispatch({ type: 'unqueue', id: app.state.queued[0]!.id })
+    await keyboard.typeText('Draft in progress')
     keyboard.pressEscape()
     await Bun.sleep(100)
     expect(await frame()).not.toContain('Allow once')
+    expect(await frame()).toContain('Draft in progress')
+    expect(await frame()).toContain('▸ Activity')
     expect(app.state.history[0]?.prompt).toBe('Hello')
     for (const [width, height] of [
       [80, 24],

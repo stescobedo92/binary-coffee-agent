@@ -1,7 +1,7 @@
 import type { Client } from '../core/application'
 import { lines, splitRows, type SplitLine } from './diff'
 import { clipboardFor } from './clipboard'
-import type { Turn } from '../core/session'
+import { queueLimit, type Turn } from '../core/session'
 import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
 import { grouped, groupLabel, ago, checkLabel, type Group as SessionGroup } from '../core/review'
@@ -127,6 +127,8 @@ export function Terminal(props: {
   const [missingCredential, setMissingCredential] = createSignal(false)
   const auth = () => (view() === 'connect' ? s().auth : undefined)
   let restoring = false
+  const [hasText, setHasText] = createSignal(!!props.app.state.draft.trim())
+  const showStop = () => s().busy && !hasText()
   const collapsed = new Set<string>()
   const off = props.app.subscribe(() => {
     const next = props.app.state
@@ -140,6 +142,7 @@ export function Terminal(props: {
       show(upgraded ? 'connect' : undefined)
       restoring = true
       input?.setText(next.draft)
+      setHasText(!!next.draft.trim())
       restoring = false
     }
     const connected = !!(s().auth && next.connected && !next.auth)
@@ -280,7 +283,11 @@ export function Terminal(props: {
         break
       default:
         if (!isMenu(key)) return
-        if (s().busy && !['sessions', 'commands', 'repos'].includes(key)) return
+        if (
+          s().busy &&
+          !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions'].includes(key)
+        )
+          return
         if (key === 'connect') setAuthSelection(new Map())
         search('')
         show(key)
@@ -309,7 +316,7 @@ export function Terminal(props: {
     if (item.insert) input.insertText(item.insert)
   }
   function submit() {
-    if (view() || s().busy || s().loading) return
+    if (view() || s().loading) return
     const value = input.plainText
     if (!value.trim()) {
       if (!s().model) open('connect')
@@ -322,12 +329,14 @@ export function Terminal(props: {
       return
     }
     if (result.type === 'mode' || result.type === 'effort') {
+      if (s().busy) return
       input.setText('')
       void send(result)
       return
     }
     if (!s().model) return open('models')
     if (!s().agent || value.length > 64000) return
+    if (s().busy && s().queued.length >= queueLimit) return
     input.setText('')
     void send(result)
     transcript.scrollTo(Infinity)
@@ -389,16 +398,15 @@ export function Terminal(props: {
     } else if (!view() && key === 'escape' && expandedPanel()) {
       e.preventDefault()
       expand(undefined)
-    } else if (request && !view()) {
-      if (key === 'escape' || (e.ctrl && key === 'return')) {
-        e.preventDefault()
-        void send({ type: 'reply', id: request.id, allow: key === 'return' })
-      }
-    } else if (question() && !view()) {
-      if (key === 'escape' || (key === 'return' && e.ctrl)) {
-        e.preventDefault()
-        settleQuestion?.(key === 'escape')
-      }
+    } else if (request && !view() && (key === 'escape' || (e.ctrl && key === 'return'))) {
+      e.preventDefault()
+      void send({ type: 'reply', id: request.id, allow: key === 'return' })
+    } else if (question() && !view() && (key === 'escape' || (key === 'return' && e.ctrl))) {
+      e.preventDefault()
+      settleQuestion?.(key === 'escape')
+    } else if (!view() && !s().busy && s().queuePaused && key === 'return' && e.ctrl) {
+      e.preventDefault()
+      void send({ type: 'resumeQueue' })
     } else if (view()) {
       if (key === 'escape') {
         if (view() === 'connect' && s().authBusy) void send({ type: 'cancelAuth' })
@@ -423,7 +431,7 @@ export function Terminal(props: {
       e.preventDefault()
       open(key === 'l' ? 'language' : 'panel')
     } else if (
-      !s().busy &&
+      input?.focused &&
       ((!input?.plainText && e.sequence === '/') ||
         (e.sequence === '@' && (!input?.plainText || /\s$/.test(input.plainText))))
     ) {
@@ -599,7 +607,6 @@ export function Terminal(props: {
                   <Show when={f.custom}>
                     <input
                       value={answer().text ?? ''}
-                      focused={form.fields.length === 1 && !view()}
                       onInput={(text) =>
                         change(i(), { choices: f.multiple ? answer().choices : [], text })
                       }
@@ -647,7 +654,12 @@ export function Terminal(props: {
     )
   }
   function Answer(p: { item: Turn }) {
-    const parts = createMemo(() => (s(), turnParts(p.item)))
+    let settled: ReturnType<typeof turnParts> | undefined
+    const parts = createMemo(() => {
+      if (p.item === turn() && s().busy) return turnParts(p.item)
+      return (settled ??= turnParts(p.item))
+    })
+    const choices = new Map<string, { running: boolean; open: boolean }>()
     const startsWithActivity = () => Array.isArray(parts()[0])
     const text = () => {
       s()
@@ -681,39 +693,57 @@ export function Terminal(props: {
               </box>
             </Show>
             <For each={parts()}>
-              {(part, index) =>
-                typeof part === 'string' ? (
-                  <Markdown blocks={markdown(part)} />
-                ) : (
+              {(part, index) => {
+                if (typeof part === 'string') return <Markdown blocks={markdown(part)} />
+                const key = part[0]!.id
+                const running = part.some((task) => task.status === 'running')
+                const failed = part.filter((task) => task.status === 'failed').length
+                const choice = choices.get(key)
+                if (choice?.running !== running) choices.delete(key)
+                const [open, setOpen] = createSignal(choices.get(key)?.open ?? running)
+                return (
                   <box>
-                    <box flexDirection="row" gap={1}>
+                    <box
+                      flexDirection="row"
+                      gap={1}
+                      onMouseDown={() => {
+                        choices.set(key, { running, open: !open() })
+                        setOpen(!open())
+                      }}
+                    >
                       <Show when={index() > 0}>
                         <text fg={theme().green}>◉</text>
                       </Show>
+                      <text fg={theme().dim}>{open() ? '▾' : '▸'}</text>
                       <ActivityLabel tasks={part} />
                       <Show when={inActivity() && part[0] === p.item.tasks[0]}>{metadata()}</Show>
+                      <Show when={failed > 0}>
+                        <text fg={theme().minus}>{failed + t(' con error', ' failed')}</text>
+                      </Show>
                     </box>
-                    <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
-                      <For each={part}>
-                        {(task) => (
-                          <text fg={theme().dim}>
-                            <span
-                              style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
-                            >
-                              {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
-                            </span>
-                            <span style={{ fg: theme().fg }}>{taskName(task)}</span>
-                            {[task.detail, taskStatus(s(), task), taskTime(task)]
-                              .filter(Boolean)
-                              .map((v) => ' · ' + v)
-                              .join('')}
-                          </text>
-                        )}
-                      </For>
-                    </box>
+                    <Show when={open()}>
+                      <box border={['left']} borderColor={theme().rule} paddingLeft={1}>
+                        <For each={part}>
+                          {(task) => (
+                            <text fg={theme().dim}>
+                              <span
+                                style={{ fg: task.status === 'failed' ? theme().minus : theme().green }}
+                              >
+                                {{ done: '✓ ', running: '◉ ', failed: '× ' }[task.status]}
+                              </span>
+                              <span style={{ fg: theme().fg }}>{taskName(task)}</span>
+                              {[task.detail, taskStatus(s(), task), taskTime(task)]
+                                .filter(Boolean)
+                                .map((v) => ' · ' + v)
+                                .join('')}
+                            </text>
+                          )}
+                        </For>
+                      </box>
+                    </Show>
                   </box>
                 )
-              }
+              }}
             </For>
             <Show when={!text() && !p.item.tasks.length && s().busy}>
               <text fg={theme().dim}>…</text>
@@ -1156,6 +1186,42 @@ export function Terminal(props: {
             <Show when={question()?.id} keyed>
               {(_id) => <AgentQuestion form={question()!} />}
             </Show>
+            <Show when={s().queued.length}>
+              <scrollbox
+                flexShrink={0}
+                height={Math.min(s().queued.length, spacious() ? 3 : 2)}
+                scrollX={false}
+              >
+                <For each={s().queued.slice()}>
+                  {(item, i) => (
+                    <box flexDirection="row" gap={1} height={1}>
+                      <text fg={theme().green}>
+                        {(s().queuePaused ? t('En pausa', 'Paused') : t('En cola', 'Queued')) +
+                          ' ' +
+                          (i() + 1) +
+                          '/' +
+                          s().queued.length}
+                      </text>
+                      <text fg={theme().dim} flexGrow={1} minWidth={0} wrapMode="none" truncate>
+                        {item.text.replace(/\s+/g, ' ')}
+                      </text>
+                      <Show when={!i() && s().queuePaused && !s().busy}>
+                        <text fg={theme().link} onMouseDown={() => void send({ type: 'resumeQueue' })}>
+                          {t('Reanudar', 'Resume') + ' · Ctrl ↵'}
+                        </text>
+                      </Show>
+                      <text
+                        fg={theme().dim}
+                        onMouseDown={() => void send({ type: 'unqueue', id: item.id })}
+                      >
+                        {' '}
+                        ×{' '}
+                      </text>
+                    </box>
+                  )}
+                </For>
+              </scrollbox>
+            </Show>
             <Show when={s().busy}>
               <Progress />
             </Show>
@@ -1176,18 +1242,22 @@ export function Terminal(props: {
                   ref={input}
                   initialValue={props.app.state.draft}
                   onContentChange={() => {
+                    setHasText(!!input?.plainText.trim())
                     if (!restoring && input && !auth()) props.app.setDraft(input.plainText)
                   }}
                   flexGrow={1}
                   height={2}
-                  focused={!view() && !s().busy}
+                  focused={!view() && !s().loading}
                   textColor={theme().fg}
                   focusedTextColor={theme().fg}
                   cursorColor={theme().green}
                   placeholderColor={theme().dim}
                   placeholder={
                     s().busy
-                      ? t('Esc para cancelar', 'Esc to cancel')
+                      ? t(
+                          'Escribe otro mensaje · Enter para ponerlo en cola · Esc para cancelar',
+                          'Type a follow-up · Enter to queue · Esc to cancel',
+                        )
                       : t(
                           'Escribe una instrucción o usa / para explorar',
                           'Type a message or use / to explore',
@@ -1199,8 +1269,10 @@ export function Terminal(props: {
                   ]}
                   onSubmit={submit}
                 />
-                <box onMouseDown={submit}>
-                  <Icon id="ui-send" />
+                <box onMouseDown={() => (showStop() ? void send({ type: 'cancel' }) : submit())}>
+                  <Show when={showStop()} fallback={<Icon id="ui-send" />}>
+                    <text fg={theme().minus}> ■ </text>
+                  </Show>
                 </box>
               </box>
               <box

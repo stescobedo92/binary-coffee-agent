@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { Layout, SavedSession, WorkspaceStore } from '../core/snapshot'
 import { safeText, validID } from '../core/engine'
+import { queueLimit } from '../core/session'
 import { appHome, projectKey } from './project'
 
 const id = z.string().regex(/^[1-9]\d{0,14}$/)
@@ -59,6 +60,16 @@ const conversation = z.object({
     .optional(),
   changes: z.array(file).optional(),
   draft: label,
+  queued: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        text: z.string().max(64000).transform(safeText),
+        skill: label.optional(),
+      }),
+    )
+    .max(queueLimit)
+    .optional(),
   interrupted: z.boolean(),
 })
 const layout = z.object({

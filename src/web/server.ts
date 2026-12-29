@@ -11,7 +11,10 @@ export function validAction(value: unknown): value is TabAction {
       return a.choice === 'trust' || a.choice === 'restricted' || a.choice === 'quit'
     case 'activate':
     case 'cancelAuth':
+    case 'resumeQueue':
       return true
+    case 'unqueue':
+      return typeof a.id === 'string' && a.id.length === 36
     case 'auth':
       return (
         typeof a.id === 'string' &&

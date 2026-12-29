@@ -1,5 +1,5 @@
 import type { Agent, Change, Language, Mode, Model, Todo } from './engine'
-import type { Turn } from './session'
+import type { QueuedMessage, Turn } from './session'
 
 // This allowlist intentionally excludes credentials, live permission requests,
 // tool handles, and the current project's trust setting.
@@ -18,6 +18,7 @@ export interface SavedSession {
   /** Legacy snapshots stored changes outside the conversation turns. */
   changes?: Change[]
   draft: string
+  queued?: QueuedMessage[]
   interrupted: boolean
 }
 export interface Layout {
