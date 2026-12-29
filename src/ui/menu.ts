@@ -286,6 +286,7 @@ const menus = [
   'commands',
   'timings',
   'checkpoints',
+  'worktree',
   'models',
   'effort',
   'agents',
@@ -380,6 +381,7 @@ export function menu(
     commands: t('Comandos', 'Commands'),
     timings: t('Tiempos por turno', 'Turn timings'),
     checkpoints: t('Puntos de restauración', 'Checkpoints'),
+    worktree: t('Sesiones aisladas con Git', 'Git worktree sessions'),
     restore: t('¿Deshacer esta edición?', 'Undo this edit?'),
     models: t('Modelos', 'Models'),
     effort: t('Esfuerzo del modelo', 'Model effort'),
@@ -407,6 +409,7 @@ export function menu(
         repos: titles.repos,
         timings: titles.timings,
         checkpoints: titles.checkpoints,
+        worktree: titles.worktree,
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -424,6 +427,34 @@ export function menu(
           action: { type: 'mode', value: mode },
         })
       break
+    case 'worktree': {
+      hint = s.creatingTree
+        ? t('Creando copia de trabajo…', 'Creating worktree…')
+        : s.canIsolate
+          ? t(
+              'Parte de HEAD sin cambios locales. Al eliminar la sesión conservas la carpeta y la rama.',
+              'Starts at HEAD without local edits. Deleting the session keeps its directory and branch.',
+            )
+          : t(
+              'Abre un repositorio Git de confianza con al menos un commit.',
+              'Open a trusted Git repository with at least one commit.',
+            )
+      if (s.canIsolate && !s.creatingTree)
+        choices.push({
+          name: t('Crear sesión aislada', 'Create isolated session'),
+          note: 'git worktree add · HEAD → bncf/…',
+          action: { type: 'worktree', confirmed: true },
+        })
+      for (const tab of s.sessions ?? [])
+        if (tab.tree)
+          choices.push({
+            name: title(tab, s.lang),
+            note: 'bncf/' + tab.tree,
+            active: s.active === tab.id,
+            action: { type: 'select', id: tab.id },
+          })
+      break
+    }
     case 'checkpoints': {
       const locked = s.sessions?.some((x) => x.locked)
       hint = locked

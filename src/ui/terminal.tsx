@@ -235,7 +235,7 @@ export function Terminal(props: {
     select(i)
   }
   const modal = createMemo(() =>
-    menu(s(), view() ?? 'commands', props.files, deleteTarget(), authSelection()),
+    menu(s(), view() ?? 'commands', s().trackedFiles ?? props.files, deleteTarget(), authSelection()),
   )
   const options = createMemo(() => filter(modal().choices, query()))
   const rows = () => Math.max(2, Math.min(9, Math.floor((height() - 12) / rowHeight())))
@@ -309,7 +309,16 @@ export function Terminal(props: {
         if (!isMenu(key)) return
         if (
           s().busy &&
-          !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions', 'timings'].includes(key)
+          ![
+            'sessions',
+            'commands',
+            'repos',
+            'skills',
+            'files',
+            'permissions',
+            'timings',
+            'worktree',
+          ].includes(key)
         )
           return
         if (key === 'connect') setAuthSelection(new Map())

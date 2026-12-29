@@ -1619,7 +1619,7 @@ function draw() {
 
 async function sync(action?: TabAction) {
   try {
-    if (action && ['new', 'select', 'close', 'delete', 'activate'].includes(action.type))
+    if (action && ['new', 'select', 'close', 'delete', 'activate', 'worktree'].includes(action.type))
       await saveDraft()
     const data = await transport.snapshot(rev, state?.active ?? '', action)
     if (!data || data.revision < rev) return
@@ -1930,7 +1930,16 @@ function command(key: string, file?: string) {
   if (isMenu(key)) {
     if (
       state.busy &&
-      !['sessions', 'commands', 'repos', 'skills', 'files', 'permissions', 'timings'].includes(key)
+      ![
+        'sessions',
+        'commands',
+        'repos',
+        'skills',
+        'files',
+        'permissions',
+        'timings',
+        'worktree',
+      ].includes(key)
     )
       return notify(t('Disponible cuando termine el turno.', 'Available after this turn.'), false)
     current = key

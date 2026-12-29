@@ -68,6 +68,8 @@ export function validAction(value: unknown): value is TabAction {
       return typeof a.id === 'string' && /^[1-9]\d{0,14}$/.test(a.id) && a.confirmed === true
     case 'restore':
       return typeof a.id === 'string' && /^[0-9a-f-]{36}$/.test(a.id) && a.confirmed === true
+    case 'worktree':
+      return a.confirmed === true
     case 'select':
     case 'close':
       return typeof a.id === 'string'
@@ -104,9 +106,11 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   // Completed turns, catalogs and file lists can dwarf a streamed token.
   // Reuse them only when the requesting client has the exact same base.
   type Base = Pick<ViewState, 'models' | 'skills' | 'agents' | 'changes' | 'connections'>
-  let base: (Base & { revision: number; turn: ViewState['history'][number] }) | undefined
+  let base:
+    | (Base & { revision: number; turn: ViewState['history'][number]; trackedFiles?: string[] })
+    | undefined
   const json = (previous?: string | null) => {
-    const { history, models, skills, agents, changes, connections, ...live } = app.state
+    const { history, models, skills, agents, changes, connections, trackedFiles, ...live } = app.state
     const turn = history.at(-1)
     const partial =
       base &&
@@ -117,8 +121,11 @@ export async function serve(app: Client, files: string[], motion: boolean) {
       base.skills === skills &&
       base.agents === agents &&
       base.changes === changes &&
+      base.trackedFiles === trackedFiles &&
       base.connections === connections
-    base = turn ? { revision, turn, models, skills, agents, changes, connections } : undefined
+    base = turn
+      ? { revision, turn, models, skills, agents, changes, connections, trackedFiles }
+      : undefined
     // Changes are immutable between replacements of the session's changes array.
     // Do not retransmit large patches on every token.
     if (partial)
@@ -130,7 +137,7 @@ export async function serve(app: Client, files: string[], motion: boolean) {
       {
         revision,
         state: { ...live, history, models, skills, agents, changes, connections },
-        files,
+        files: trackedFiles ?? files,
         motion,
       },
       { headers },

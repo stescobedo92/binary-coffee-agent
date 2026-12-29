@@ -6,6 +6,7 @@ import type { ImageRef } from './images'
 // tool handles, and the current project's trust setting.
 export interface SavedSession {
   id: string
+  tree?: string
   unread: boolean
   updatedAt?: number
   reference?: string

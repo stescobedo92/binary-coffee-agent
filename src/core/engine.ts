@@ -35,6 +35,7 @@ export type Repository = {
   github?: string
 }
 export type ProjectLocation = {
+  trackedFiles?: string[]
   workspace: string
   branch: string
   path?: string
@@ -133,7 +134,7 @@ export type Emit = (event: EngineEvent) => void
 // Only adapters know SDK types, authentication or remote session identifiers.
 export interface Engine {
   readonly name: string
-  fork(): Engine
+  fork(directory?: string, validate?: () => Promise<void>): Engine
   restore?(checkpoint: Checkpoint, inverse: string): boolean
   open(emit: Emit, reference?: string): Promise<void>
   connect?(id: string, secret?: string): Promise<void>

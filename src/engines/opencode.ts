@@ -156,12 +156,27 @@ export class OpenCodeEngine implements Engine {
   constructor(
     private options: OpenOptions,
     private pool = new SharedHost(options),
+    private validate?: () => Promise<void>,
   ) {}
-  fork() {
-    return new OpenCodeEngine(this.options, this.pool)
+  fork(directory?: string, validate?: () => Promise<void>) {
+    const source = this.options
+    return new OpenCodeEngine(
+      directory
+        ? {
+            ...source,
+            directory,
+            get trustProject() {
+              return source.trustProject
+            },
+          }
+        : source,
+      this.pool,
+      validate,
+    )
   }
 
   async open(emit: Emit, reference?: string) {
+    await this.validate?.()
     this.emit = emit
     this.sdk = await this.pool.acquire()
     if (this.abort.signal.aborted) return this.pool.release()
@@ -319,6 +334,7 @@ export class OpenCodeEngine implements Engine {
     this.preparing = true
     this.stopRequested = false
     try {
+      await this.validate?.()
       const model = { id: p.model.id, providerID: p.model.provider, variant: p.effort }
       const agent = p.agent.id
       if (!this.session) {

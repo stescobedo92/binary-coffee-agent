@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { realpathSync, statSync } from 'node:fs'
 import { message, safeText, type Language } from './core/engine'
 import { git, projectRoot, prepareStorage } from './storage/project'
+import { linkedTrees } from './storage/worktrees'
 import { observeRepositories } from './storage/repositories'
 import { ProjectStore } from './storage/sqlite'
 import { Application } from './core/application'
@@ -120,6 +121,7 @@ async function run() {
       new ProjectStore(root, engine.name),
       demo ? undefined : githubReviews(root),
       launchMode,
+      demo ? undefined : linkedTrees(root, folder, () => options.trustProject),
     )
   }
   const initial = create(!!v.demo)

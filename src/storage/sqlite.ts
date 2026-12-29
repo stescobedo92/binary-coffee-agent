@@ -80,6 +80,10 @@ const turn = z.object({
 })
 const conversation = z.object({
   id,
+  tree: z
+    .string()
+    .regex(/^[a-f0-9]{12}$/)
+    .optional(),
   unread: z.boolean(),
   updatedAt: z.number().int().nonnegative().optional(),
   reference: label.optional(),

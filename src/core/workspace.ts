@@ -8,6 +8,7 @@ import {
   type ProjectLocation,
 } from './engine'
 import type { WorkspaceStore } from './snapshot'
+import type { Worktrees } from './worktrees'
 import type { ProjectChoice, Startup } from './startup'
 import { Session, type Action, type State } from './session'
 import { preview, referencedPulls, type Checks, type Pull, type ReviewSource } from './review'
@@ -17,11 +18,13 @@ export type TabAction =
   | { type: 'activate' }
   | Exclude<Action, { type: 'reset' }>
   | { type: 'new' }
+  | { type: 'worktree'; confirmed: true }
   | { type: 'select' | 'close'; id: string }
   | { type: 'delete'; id: string; confirmed: true }
   | { type: 'draft'; text: string }
 export interface SessionInfo {
   id: string
+  tree?: string
   title: string
   summary?: string
   updatedAt?: number
@@ -33,6 +36,8 @@ export interface SessionInfo {
   status: 'idle' | 'busy' | 'permission' | 'error' | 'unread'
 }
 export interface Tabs {
+  canIsolate?: boolean
+  creatingTree?: boolean
   active: string
   open: string[]
   sessions: SessionInfo[]
@@ -40,6 +45,9 @@ export interface Tabs {
 export type ViewState = State & Tabs & { startup?: Startup; canManageGit?: boolean }
 interface Entry {
   id: string
+  tree?: string
+  location?: ProjectLocation
+  stopWatch?: () => void
   session: Session
   unread: boolean
   busy: boolean
@@ -70,6 +78,7 @@ export class Workspace {
   private layoutChanged = false
   private langChosen: boolean
   private closed = false
+  private creatingTree = false
   // Cache inaccessible PRs too. Switching tabs must not keep restarting gh
   // when the user is offline or signed out. The next timed refresh retries.
   private checks = new Map<number, Checks | undefined>()
@@ -83,13 +92,14 @@ export class Workspace {
   }
 
   constructor(
-    engine: Engine,
+    private engine: Engine,
     private location: ProjectLocation,
     lang?: Language,
     preferred?: string,
     private store?: WorkspaceStore,
     private reviews?: ReviewSource,
     private readonly launchMode: 'agent' | 'auto' | 'bypass' = 'agent',
+    private trees?: Worktrees,
   ) {
     const prior = store?.load()
     this.langChosen = !!lang || !!prior?.langChosen
@@ -102,11 +112,15 @@ export class Workspace {
     this.active = prior.active
     this.open = prior.open
     for (const item of prior.sessions) {
-      const adapter = item.id === this.active ? engine : engine.fork()
+      const adapter = item.tree
+        ? this.treeEngine(item.tree)
+        : item.id === this.active
+          ? engine
+          : engine.fork()
       this.add(
         new Session(
           adapter,
-          location,
+          item.tree ? this.trees!.location(item.tree) : location,
           lang ?? (prior.langChosen ? prior.lang : 'en'),
           item.id === this.active && engine.name !== 'Demo' ? preferred : undefined,
           item,
@@ -114,6 +128,7 @@ export class Workspace {
         ),
         item.id,
         item.unread,
+        item.tree,
       )
     }
     this.layoutChanged = this.current.state.lang !== prior.lang || this.langChosen !== !!prior.langChosen
@@ -121,7 +136,9 @@ export class Workspace {
   get state(): ViewState {
     return {
       ...this.current.state,
-      ...this.location,
+      ...(this.entries.get(this.active)?.location ?? this.location),
+      canIsolate: this.trees?.trusted() && !!this.location.branch,
+      creatingTree: this.creatingTree,
       error: this.saveError ?? this.current.state.error,
       active: this.active,
       open: [...this.open],
@@ -130,6 +147,7 @@ export class Workspace {
         const turn = history.at(-1)
         return {
           id: entry.id,
+          tree: entry.tree,
           summary: preview(turn),
           updatedAt,
           unread: entry.unread,
@@ -160,7 +178,11 @@ export class Workspace {
       this.publish()
     })
   }
-  private add(session: Session, existing?: string, unread = false) {
+  private treeEngine(id: string) {
+    if (!this.trees) throw Error('Missing Git worktree provider')
+    return this.engine.fork(this.trees.location(id).path, () => this.trees!.validate(id))
+  }
+  private add(session: Session, existing?: string, unread = false, tree?: string) {
     const id = existing ?? String(this.counter + 1)
     if (this.store?.image) session.media.load = (image) => this.store?.image?.(id, image)
     this.counter = Math.max(this.counter, Number(id))
@@ -168,6 +190,8 @@ export class Workspace {
     const entry = {
       id,
       session,
+      tree,
+      location: tree ? this.trees!.location(tree) : undefined,
       unread,
       busy: false,
       references: referencedPulls(session.state.history, this.reviews?.repository),
@@ -202,7 +226,7 @@ export class Workspace {
         .filter((id) => id !== removed)
         .map((id) => {
           const entry = this.entries.get(id)!
-          return entry.session.snapshot(id, entry.unread)
+          return { ...entry.session.snapshot(id, entry.unread), tree: entry.tree }
         })
       this.store.save(
         {
@@ -224,11 +248,10 @@ export class Workspace {
       this.saveError = 'bncf · ' + message(error)
     }
   }
-  private newSession() {
-    const previous = this.current.state
+  private newSession(tree?: string, previous = this.current.state) {
     const next = new Session(
-      this.current.engine.fork(),
-      this.location,
+      tree ? this.treeEngine(tree) : this.engine.fork(),
+      tree ? this.trees!.location(tree) : this.location,
       previous.lang,
       previous.model ? keyOf(previous.model) : undefined,
       undefined,
@@ -236,7 +259,7 @@ export class Workspace {
     )
     next.state.agent = previous.agent
     next.state.effort = previous.effort
-    return this.add(next)
+    return this.add(next, undefined, false, tree)
   }
 
   private async remove(id: string) {
@@ -274,9 +297,10 @@ export class Workspace {
       return
     }
     this.entries.delete(id)
+    entry.stopWatch?.()
     this.dirty.delete(id)
     this.publish()
-    const ready = next.session.start()
+    const ready = this.startEntry(next)
     try {
       await entry.session.remove()
     } catch {
@@ -311,7 +335,22 @@ export class Workspace {
     this.layoutChanged = true
     this.flush()
     this.publish()
-    return entry.session.start()
+    return this.startEntry(entry)
+  }
+  private async startEntry(entry: Entry) {
+    await entry.session.start()
+    if (
+      entry.tree &&
+      !entry.stopWatch &&
+      !entry.session.state.error &&
+      !this.closed &&
+      this.entries.has(entry.id)
+    ) {
+      entry.stopWatch = this.trees!.watch(entry.tree, (location) => {
+        entry.location = location
+        this.publish()
+      })
+    }
   }
   private async refreshChecks(force: boolean) {
     const source = this.reviews
@@ -354,7 +393,7 @@ export class Workspace {
       void this.refreshChecks(false)
       this.refreshTimer = setInterval(() => void this.refreshChecks(true), 120000)
     }
-    return this.current.start()
+    return this.startEntry(this.entries.get(this.active)!)
   }
   private publish() {
     for (const listener of this.listeners) listener()
@@ -370,6 +409,28 @@ export class Workspace {
     if (action.type === 'restore' && Array.from(this.entries.values()).some((e) => e.session.locked))
       return
     switch (action.type) {
+      case 'worktree': {
+        if (!action.confirmed || !this.trees?.trusted() || this.creatingTree) return
+        const actor = this.current
+        this.creatingTree = true
+        this.publish()
+        try {
+          const id = await this.trees.create()
+          if (this.closed) return
+          const tab = this.newSession(id, actor.state)
+          if (this.active === source) await this.focus(tab)
+          else {
+            this.open.push(tab)
+            this.layoutChanged = true
+          }
+        } catch (error) {
+          actor.state.error = message(error)
+        } finally {
+          this.creatingTree = false
+          this.publish()
+        }
+        break
+      }
       case 'openProject':
       case 'activate':
         return
@@ -414,6 +475,7 @@ export class Workspace {
     this.closed = true
     clearInterval(this.refreshTimer)
     this.stopWatching?.()
+    for (const entry of this.entries.values()) entry.stopWatch?.()
     this.abort.abort()
     this.listeners.clear()
     try {
