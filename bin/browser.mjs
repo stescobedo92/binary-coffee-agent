@@ -21,7 +21,8 @@ export async function localBrowser(visible = false, motion = true) {
       args: ['--disable-background-networking', '--disable-sync', '--no-first-run'],
     }
     try {
-      if (!visible) return await chromium.launch(options)
+      if (!visible)
+        return await chromium.launch({ ...options, ignoreDefaultArgs: ['--hide-scrollbars'] })
       return await chromium.launchPersistentContext('', {
         ...options,
         viewport: null,

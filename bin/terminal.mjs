@@ -7,7 +7,10 @@ import {
   statSync,
   utimesSync,
   readdirSync,
+  renameSync,
+  unlinkSync,
 } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { join } from 'node:path'
 
@@ -33,12 +36,25 @@ export async function ensureProfile(root) {
   )
   const path = join(dir, 'bncf.json')
   const fragment = JSON.stringify({ profiles: [terminalProfile(root)] }, null, 2) + '\n'
-  if (existsSync(path))
-    return (
-      JSON.parse(readFileSync(path, 'utf8')).profiles?.some((profile) => profile.guid === guid) === true
-    )
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(path, fragment, { flag: 'wx' })
+  if (existsSync(path)) {
+    const existing = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
+    // Upgrade only the exact, unmodified profile previously generated here.
+    const previous = terminalProfile(root)
+    previous.font = { ...previous.font, cellHeight: '18px' }
+    if (!isDeepStrictEqual(existing, { profiles: [previous] }))
+      return existing.profiles?.some((p) => p.guid === guid) === true
+    const temp = path + '.' + process.pid + '.tmp'
+    writeFileSync(temp, fragment, { flag: 'wx' })
+    try {
+      renameSync(temp, path)
+    } catch (error) {
+      unlinkSync(temp)
+      throw error
+    }
+  } else {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, fragment, { flag: 'wx' })
+  }
   // An existing Windows Terminal instance caches the profile list. Notify
   // its watcher once on installation. Only Windows Terminal writes its JSON.
   const settings = join(
@@ -61,14 +77,13 @@ export async function ensureProfile(root) {
 }
 
 export async function launchTerminal(root, args) {
+  const interactive = process.stdin.isTTY && process.stdout.isTTY
+  const inTerminal = interactive && !!process.env.WT_SESSION
   if (
     process.platform !== 'win32' ||
     !process.env.LOCALAPPDATA ||
     process.env.SSH_CONNECTION ||
-    // Keep the user's tabs, splits and shell. The alternate screen fills the
-    // current pane and restores its contents on exit. Only bootstrap a host
-    // when the launcher has no interactive terminal of its own.
-    (process.stdin.isTTY && process.stdout.isTTY) ||
+    (interactive && !inTerminal) ||
     args.some((a) =>
       [
         '--inline',
@@ -101,9 +116,9 @@ export async function launchTerminal(root, args) {
     const child = spawn(
       wt,
       [
-        '-w',
-        'new',
-        '-M',
+        // Reuse the active Windows Terminal window. Only the new tab gets
+        // zero padding, an opaque background and a hidden host scrollbar.
+        ...(inTerminal ? ['-w', '0'] : ['-w', 'new', '-M']),
         'new-tab',
         '-p',
         guid,

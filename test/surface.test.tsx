@@ -41,7 +41,7 @@ test('Sixel display maps clicks, editor input and keyboard shortcuts, F2 keeps t
     })
     setRendererCapabilities(ui.renderer, { sixel: true, image_protocol: 'sixel' })
     expect(await supported(ui.renderer)).toBe(true)
-    expect(viewport(ui.renderer, profile.guid)).toEqual({ width: 1200, height: 810, scale: 1 })
+    expect(viewport(ui.renderer, profile.guid)).toEqual({ width: 1200, height: 900, scale: 1 })
     await ui.renderOnce()
     bridge.frame(pixels('openai'))
     await ui.renderOnce()
