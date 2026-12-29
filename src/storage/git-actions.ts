@@ -18,8 +18,7 @@ async function run(path: string, args: string[], read = false) {
   return output.trimEnd()
 }
 
-export function gitActions(state: () => ViewState) {
-  const running = new Set<string>()
+export function gitActions(state: () => ViewState, running = new Set<string>()) {
   return async (request: GitRequest): Promise<GitResult> => {
     const { path, action, branch, target } = request
     const view = state()

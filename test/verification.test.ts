@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { planTests, runTests } from '../src/storage/test-runner'
+import { assertionValues } from '../src/core/project-tools'
 
 test('related tests run the matching file and report both exit statuses', async () => {
   const tmp = join(import.meta.dir, '..', 'node_modules', '.temp')
@@ -27,7 +28,12 @@ test('price',()=>assert.equal(price,35))`,
     const signal = new AbortController().signal
     expect((await runTests(root, plan!, signal)).exitCode).toBe(0)
     put('price.mjs', 'export const price=40')
-    expect((await runTests(root, plan!, signal)).exitCode).not.toBe(0)
+    const failure = await runTests(root, plan!, signal)
+    expect(failure.exitCode).not.toBe(0)
+    expect(assertionValues(failure.output)).toEqual({ actual: 40, expected: 35 })
+    expect(assertionValues('actual: secret\nexpected: 35')).toBeUndefined()
+    put('price.mjs', 'export const price=3500 / 100')
+    expect((await runTests(root, plan!, signal)).exitCode).toBe(0)
     await expect(runTests(root, plan!, AbortSignal.abort())).rejects.toThrow()
     put('package.json', JSON.stringify({ scripts: { test: 'bun test' } }))
     expect((await planTests(root, ['beans.mjs']))?.argv.slice(1)).toEqual([

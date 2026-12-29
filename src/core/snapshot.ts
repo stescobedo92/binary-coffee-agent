@@ -2,6 +2,7 @@ import type { Agent, Change, Language, Mode, Model, Todo } from './engine'
 import type { QueuedMessage, Turn } from './session'
 import type { ImageRef } from './images'
 import type { Assignment } from './team'
+import type { ProjectOptions } from './project-tools'
 
 // This allowlist intentionally excludes credentials, live permission requests,
 // tool handles, and the current project's trust setting.
@@ -37,6 +38,8 @@ export interface Layout {
 }
 
 export interface WorkspaceStore {
+  preferences?(): ProjectOptions
+  configure?(options: ProjectOptions): ProjectOptions
   image?(session: string, id: string): string | undefined
   load(): (Layout & { sessions: SavedSession[] }) | undefined
   save(layout: Layout, changed: SavedSession[], removed?: string): void

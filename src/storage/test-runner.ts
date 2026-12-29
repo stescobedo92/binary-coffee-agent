@@ -127,5 +127,5 @@ export async function runTests(root: string, plan: TestPlan, signal: AbortSignal
       ),
     )
     .slice(-5)
-  return { exitCode, counts }
+  return { exitCode, counts, output: (out + '\n' + err).trim().slice(-8192) }
 }

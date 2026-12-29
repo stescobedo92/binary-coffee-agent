@@ -14,6 +14,8 @@ export type Model = {
   vision?: boolean
   efforts?: string[]
   defaultEffort?: string
+  maxRate?: number
+  faster?: boolean
 }
 // Only request a known variant. Keep provider-specific modes opt-in when
 // there is no advertised default or balanced level.
@@ -102,6 +104,8 @@ export type Question = {
 export type Answer = { choices: number[]; text?: string }
 export type Verification = 'off' | 'tests' | 'review' | 'both' | 'fix'
 export type Prompt = {
+  retryTests?: boolean
+  notes?: string
   verification?: Verification
   inspect?: Change[]
   text: string
@@ -115,6 +119,7 @@ export type Prompt = {
   language: Language
 }
 export type EngineEvent =
+  | { type: 'console'; id: string; command?: string; output?: string }
   | { type: 'steering'; ready: boolean }
   | { type: 'delivery'; id: string; delivered: boolean }
   | { type: 'connections'; items: Connection[] }

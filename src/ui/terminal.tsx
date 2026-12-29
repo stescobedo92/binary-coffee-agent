@@ -3,6 +3,7 @@ import { lines, splitRows, type SplitLine } from './diff'
 import { permissionAllow, permissionConsequence, permissionHeat, permissionTargets } from './permission'
 import { clipboardFor, pastedImage } from './clipboard'
 import { imageLabel } from '../core/images'
+import { routeModel } from '../core/project-tools'
 import { queueLimit, type Turn } from '../core/session'
 import type { Answer, Question, Task } from '../core/engine'
 import { localizedView } from '../engines/demo'
@@ -37,6 +38,7 @@ import {
   accountLabel,
   sessionCount,
   isMenu,
+  commandWithArgs,
   menu,
   modes,
   modeName,
@@ -322,6 +324,8 @@ export function Terminal(props: {
             'worktree',
             'team',
             'settings',
+            'terminal',
+            'schedule',
           ].includes(key)
         )
           return
@@ -420,6 +424,11 @@ export function Terminal(props: {
       open(result)
       return
     }
+    if (result.type === 'configure') {
+      input.setText('')
+      void send(result)
+      return
+    }
     if (result.type === 'mode' || result.type === 'effort') {
       if (s().busy) return
       input.setText('')
@@ -438,12 +447,28 @@ export function Terminal(props: {
       return open('team')
     if (!s().agent || value.length > 64000) return
     if (s().busy && s().queued.length >= queueLimit) return
-    if (result.type === 'send' && s().images.length) {
-      if (s().model?.vision === false) {
+    if (result.type === 'send') {
+      const live = s()
+      const chosen = routeModel(
+        live.options,
+        live.models,
+        live.model!,
+        result.text,
+        !!live.images.length,
+        live.tokens,
+      )
+      if (!chosen) {
+        setImageStatus(
+          t('Ningún modelo cumple los límites de /router.', 'No model meets the /router constraints.'),
+        )
+        return
+      }
+      if (result.text.length > 64000 || !result.text.trim()) return
+      if (s().images.length && chosen.vision === false) {
         setImageStatus(t('Elige un modelo que acepte imágenes.', 'Select a model that supports images.'))
         return
       }
-      result.imageIDs = s().images.map((ref) => ref.id)
+      if (s().images.length) result.imageIDs = s().images.map((ref) => ref.id)
     }
     setImageStatus('')
     input.setText('')
@@ -554,7 +579,7 @@ export function Terminal(props: {
         if (view() === 'connect' && s().authBusy) void send({ type: 'cancelAuth' })
         show(undefined)
       } else if (key === 'return' || key === 'enter') {
-        if (view() === 'commands' && /^\/?team\s+\S/i.test(query())) {
+        if (view() === 'commands' && commandWithArgs(s(), query())) {
           show(undefined)
           input.insertText('/' + query().replace(/^\//, ''))
         } else choose(index())

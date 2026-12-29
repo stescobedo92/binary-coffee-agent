@@ -7,6 +7,8 @@ import { safeText, validID } from '../core/engine'
 import { queueLimit } from '../core/session'
 import { imageLimit } from '../core/images'
 import { appHome, projectKey } from './project'
+import { emptyOptions, type ProjectOptions } from '../core/project-tools'
+import { preferences } from './preferences'
 
 const id = z.string().regex(/^[1-9]\d{0,14}$/)
 const label = z.string().transform(safeText)
@@ -185,6 +187,9 @@ export class ProjectStore implements WorkspaceStore {
       CREATE TABLE IF NOT EXISTS projects (
         scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, layout TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS preferences (
+        scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS conversations (
         scope TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(scope,id)
@@ -194,6 +199,26 @@ export class ProjectStore implements WorkspaceStore {
         PRIMARY KEY(scope,session,id)
       );
     `)
+  }
+  preferences() {
+    const row = this.db
+      .query<{ data: string }, [string]>('SELECT data FROM preferences WHERE scope=?')
+      .get(this.scope)
+    return row ? preferences.parse(JSON.parse(row.data)) : emptyOptions()
+  }
+  configure(input: ProjectOptions) {
+    const options = preferences.parse(input)
+    const next = { ...options, revision: options.revision + 1 }
+    const updated =
+      options.revision === 0
+        ? this.db
+            .query('INSERT OR IGNORE INTO preferences(scope,revision,data) VALUES (?,1,?)')
+            .run(this.scope, JSON.stringify(next))
+        : this.db
+            .query('UPDATE preferences SET data=?,revision=? WHERE scope=? AND revision=?')
+            .run(JSON.stringify(next), next.revision, this.scope, options.revision)
+    if (!updated.changes) throw Error('Project settings changed')
+    return next
   }
   load() {
     const db = this.db

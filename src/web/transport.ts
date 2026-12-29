@@ -1,5 +1,6 @@
 import { Workspace, type TabAction, type ViewState } from '../core/workspace'
 import type { GitRequest, GitResult } from '../core/git'
+import type { DeskRequest, DeskResult } from '../core/desk'
 import { DemoEngine, demoFiles, demoModel, seedDemo } from '../engines/demo'
 
 interface Snapshot {
@@ -9,6 +10,7 @@ interface Snapshot {
   motion: boolean
 }
 interface Transport {
+  desk?(session: string, request: DeskRequest): Promise<DeskResult>
   git?(session: string, request: GitRequest): Promise<GitResult>
   live: boolean
   image(session: string, id: string): Promise<Blob>
@@ -25,6 +27,19 @@ export function connect(): Transport {
   let cache: Snapshot | undefined
   return {
     live: true,
+    async desk(session, request) {
+      const res = await fetch('/desk', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'X-Bncf-Session': session,
+        },
+        body: JSON.stringify(request),
+      })
+      if (!res.ok) throw Error('Request unavailable')
+      return res.json()
+    },
     async git(session, request) {
       const res = await fetch('/git', {
         method: 'POST',
@@ -70,10 +85,13 @@ export function connect(): Transport {
       const data = await res.json()
       if (data.partial) {
         if (!base || data.state.active !== source) return
-        const { models, skills, agents, changes, connections, history } = base.state
+        const { models, skills, agents, changes, connections, history, consoleRecords, options } =
+          base.state
         const turn = { ...data.state.history[0], changes: history.at(-1)?.changes }
         data.state = {
           ...data.state,
+          consoleRecords,
+          options,
           models,
           skills,
           agents,

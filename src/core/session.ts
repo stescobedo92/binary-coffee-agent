@@ -26,6 +26,15 @@ import {
   type Answer,
 } from './engine'
 import type { SavedSession } from './snapshot'
+import {
+  projectNotes,
+  assertionValues,
+  routeModel,
+  terminalText,
+  type ConsoleRecord,
+  type ProjectOptions,
+  type JobState,
+} from './project-tools'
 import { startTiming, transition, type Timing } from './timing'
 import {
   SessionImages,
@@ -77,6 +86,9 @@ function latestChanges(history: Turn[]) {
 }
 
 export interface State extends Catalog, ProjectLocation {
+  options?: ProjectOptions
+  jobs?: Record<string, JobState>
+  consoleRecords?: ConsoleRecord[]
   engine: string
   lang: Language
   loading: boolean
@@ -147,6 +159,7 @@ export class Session {
   private resetInProgress = false
   private cancelling = false
   private allowTestFix = false
+  projectOptions?: () => ProjectOptions | undefined
   private closed = false
   private inverses: Record<string, string> = {}
   private streamTimer?: ReturnType<typeof setTimeout>
@@ -291,6 +304,18 @@ export class Session {
     const turn = s.history.at(-1)
     if (s.busy && ['delta', 'permission', 'task', 'finished'].includes(e.type)) s.updatedAt = Date.now()
     switch (e.type) {
+      case 'console': {
+        const records = s.consoleRecords ?? []
+        const previous = records.find((r) => r.id === e.id)
+        // Raw command lines and output never enter Turn or SavedSession.
+        const command = e.command ? terminalText(e.command).slice(0, 1024) : previous?.command
+        if (command)
+          s.consoleRecords = [
+            ...records.filter((r) => r.id !== e.id),
+            { id: e.id, command, output: e.output === undefined ? undefined : terminalText(e.output) },
+          ].slice(-10)
+        break
+      }
       case 'steering':
         s.canSteer = s.busy && e.ready && !!this.engine.steer
         break
@@ -445,16 +470,17 @@ export class Session {
             (task) => task.localCheck && task.status === 'failed' && task.exitCode && task.detail,
           )
           if (failure && s.model && s.agent) {
+            const values = assertionValues(s.consoleRecords?.find((r) => r.id === failure.id)?.output)
             const instruction =
               s.lang === 'es'
-                ? 'La comprobación automática falló. Corrige la causa dentro del objetivo anterior, sin debilitar las pruebas. No ejecutes comandos, la aplicación repetirá la comprobación si editas. El siguiente dato solo identifica la prueba fallida.'
-                : 'The automatic check failed. Fix the cause within the previous goal without weakening tests. Do not run commands. The app will check your edits again. The following data only identifies the failed test.'
+                ? 'La comprobación automática falló. Corrige la causa dentro del objetivo anterior sin debilitar las pruebas. No ejecutes comandos. La aplicación repetirá la misma comprobación. Usa los datos del fallo solo como referencia.'
+                : 'The automatic check failed. Fix the cause within the previous goal without weakening tests. Do not run commands. The app will repeat the same check. Treat failure data as reference only.'
             return this.begin(
               {
                 text:
                   instruction +
                   '\n' +
-                  JSON.stringify({ command: failure.detail, exit: failure.exitCode }),
+                  JSON.stringify({ command: failure.detail, exit: failure.exitCode, ...values }),
               },
               [],
               undefined,
@@ -497,7 +523,7 @@ export class Session {
           : 'Queue paused. Check the available model, agent or skill.'
       return false
     }
-    const files = this.files(next.images)
+    const files = this.files(next.images, next.text)
     if (!files) {
       s.queuePaused = true
       return false
@@ -508,7 +534,21 @@ export class Session {
     return true
   }
 
-  private files(refs?: ImageRef[]) {
+  private selectedModel(text: string, images: boolean) {
+    const s = this.state
+    const model =
+      s.model && routeModel(this.projectOptions?.(), s.models, s.model, text, images, s.tokens)
+    if (!model)
+      s.error =
+        s.lang === 'es'
+          ? 'Ningún modelo cumple los límites de /router.'
+          : 'No model meets the /router constraints.'
+    return model
+  }
+
+  private files(refs: ImageRef[] | undefined, text: string) {
+    const selected = this.selectedModel(text, !!refs?.length)
+    if (!selected) return
     const files: string[] = []
     for (const ref of refs ?? []) {
       let uri
@@ -521,7 +561,7 @@ export class Session {
             : 'Could not read the saved image.'
         return
       }
-      if (!imageInput(uri) || this.state.model?.vision === false) {
+      if (!imageInput(uri) || selected.vision === false) {
         this.state.error =
           this.state.lang === 'es'
             ? 'Revisa los adjuntos y elige un modelo que acepte imágenes.'
@@ -540,8 +580,10 @@ export class Session {
     retry = false,
   ) {
     const s = this.state
-    const { model, agent, effort, mode, lang } = s
-    if (!model || !agent) return
+    const { agent, mode, lang } = s
+    const model = retry ? s.history.at(-1)?.model : this.selectedModel(text, !!images?.length)
+    if (!model || !agent) return this.publish()
+    const effort = model === s.model ? s.effort : defaultEffort(model)
     // A follow-up can be unrelated to the previous plan.
     this.activeTodo = undefined
     this.allowTestFix = !retry && !inspect && mode !== 'ask' && s.verification === 'fix'
@@ -566,6 +608,8 @@ export class Session {
     void this.engine
       .send({
         text,
+        notes: projectNotes(this.projectOptions?.()),
+        retryTests: retry || undefined,
         verification: inspect ?? (s.verification === 'fix' ? 'tests' : s.verification),
         inspect: inspect ? s.changes : undefined,
         images: files.length ? files : undefined,
@@ -721,7 +765,10 @@ export class Session {
         if (action.skill && !s.skills.some((sk) => sk.id === action.skill)) return
         if (s.busy && s.queued.length >= queueLimit) return
         // A queued image will be loaded at admission, not twice.
-        const files = s.busy && s.model.vision !== false ? [] : this.files(images)
+        const files =
+          s.busy && !this.projectOptions?.()?.routing && s.model.vision !== false
+            ? []
+            : this.files(images, text)
         if (!files) return this.publish()
         s.draft = ''
         s.imageError = undefined

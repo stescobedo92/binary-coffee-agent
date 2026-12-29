@@ -1,4 +1,5 @@
 import { identity } from '../core/identity'
+import { panels, menus, categories, expandWorkflow, builtin } from '../core/project-tools'
 import { breakdown } from '../core/timing'
 import {
   defaultEffort,
@@ -309,28 +310,28 @@ export function subscriptionStatus(s: State) {
   const n = s.models.filter((m) => m.provider === 'openai').length
   return tr(s)(`ChatGPT conectado · ${n} modelos`, `ChatGPT connected · ${n} models`)
 }
-const menus = [
-  'commands',
-  'timings',
-  'checkpoints',
-  'worktree',
-  'team',
-  'verify',
-  'settings',
-  'models',
-  'effort',
-  'agents',
-  'mode',
-  'skills',
-  'mcp',
-  'connect',
-  'files',
-  'permissions',
-  'sessions',
-  'repos',
-] as const
 export type Menu = (typeof menus)[number] | 'delete' | 'restore'
 export const isMenu = (key: string): key is Menu => menus.some((name) => name === key)
+
+export function panelTitles(t: ReturnType<typeof tr>) {
+  return {
+    github: t('GitHub y conflictos', 'GitHub and conflicts'),
+    memory: t('Memoria del proyecto', 'Project memory'),
+    terminal: t('Terminal de la sesión', 'Session terminal'),
+    router: t('Selector inteligente de modelos', 'Smart model selection'),
+    preview: t('Vista previa de aplicaciones', 'App preview'),
+    workflows: t('Flujos personalizados', 'Custom workflows'),
+    schedule: t('Tareas programadas', 'Scheduled tasks'),
+  }
+}
+export function commandWithArgs(s: State, query: string) {
+  const name = /^\/?([\w-]+)\s+\S/.exec(query)?.[1]
+  return (
+    !!name &&
+    (['team', 'workflows', 'schedule', 'memory'].includes(name) ||
+      s.options?.workflows.some((w) => w.name === name))
+  )
+}
 
 export interface Choice {
   name: string
@@ -405,6 +406,7 @@ export function menu(
 ) {
   const t = tr(s)
   const titles = {
+    ...panelTitles(t),
     sessions: t('Sesiones', 'Sessions'),
     delete: t('¿Eliminar esta sesión?', 'Delete this session?'),
     repos: t('Repositorios y ramas', 'Repositories and branches'),
@@ -446,6 +448,7 @@ export function menu(
         team: titles.team,
         verify: titles.verify,
         settings: titles.settings,
+        ...(s.options ? panelTitles(t) : {}),
         diff: t('Mostrar u ocultar cambios', 'Toggle changes'),
         skills: t('Acciones reutilizables', 'Reusable actions'),
         mcp: t('Gestionar servidores MCP', 'Manage MCP servers'),
@@ -456,6 +459,8 @@ export function menu(
         panel: t('Panel de sesión', 'Session panel'),
       }))
         choices.push({ name: '/' + key, note: description, command: key })
+      for (const w of s.options?.workflows ?? [])
+        choices.push({ name: '/' + w.name, note: w.prompt.slice(0, 100), insert: '/' + w.name + ' ' })
       for (const mode of modes)
         choices.push({
           name: '/' + (mode === 'ask' ? 'chat' : mode),
@@ -467,6 +472,105 @@ export function menu(
       hint = s.path ?? s.workspace
       for (const name of ['timings', 'checkpoints', 'worktree', 'team', 'verify'] as const)
         choices.push({ name: titles[name], note: '/' + name, command: name })
+      if (s.options)
+        for (const name of panels) choices.push({ name: titles[name], note: '/' + name, command: name })
+      break
+    }
+    case 'github':
+    case 'preview':
+      hint = t('Abre la vista gráfica o bncf --web.', 'Open the graphical view or bncf --web.')
+      break
+    case 'terminal':
+      for (const line of [...(s.consoleRecords ?? [])].reverse())
+        choices.push({ name: line.command, note: line.output ?? '…' })
+      break
+    case 'memory':
+    case 'workflows':
+    case 'schedule':
+    case 'router': {
+      const opts = s.options
+      if (!opts) break
+      const remove = t('Eliminar', 'Delete')
+      if (view === 'memory') {
+        for (const kind of categories)
+          choices.push({ name: '+ ' + kind, insert: '/memory ' + kind + ' ' })
+        opts.memory.forEach((m, i) =>
+          choices.push({
+            name: remove + ' · ' + m.kind,
+            note: m.text,
+            action: {
+              type: 'configure',
+              options: { ...opts, memory: opts.memory.filter((_, j) => j !== i) },
+            },
+          }),
+        )
+      }
+      if (view === 'workflows') {
+        choices.push({
+          name: '+ /workflows ' + t('nombre instrucciones', 'name instructions'),
+          insert: '/workflows ',
+        })
+        for (const w of opts.workflows) {
+          choices.push({ name: '/' + w.name, note: w.prompt, insert: '/' + w.name + ' ' })
+          choices.push({
+            name: remove + ' /' + w.name,
+            action: {
+              type: 'configure',
+              options: { ...opts, workflows: opts.workflows.filter((other) => other !== w) },
+            },
+          })
+        }
+      }
+      if (view === 'schedule') {
+        choices.push({
+          name: '+ /schedule ' + t('minutos instrucciones', 'minutes instructions'),
+          insert: '/schedule ',
+        })
+        for (const item of opts.schedules) {
+          const id = item.id
+          const on = !!s.jobs?.[id]?.next
+          choices.push({
+            name: (on ? t('Pausar', 'Pause') : t('Iniciar', 'Start')) + ' · ' + item.minutes + ' min',
+            note: item.prompt,
+            action: { type: 'schedule', id, action: on ? 'pause' : 'start' },
+          })
+          choices.push({
+            name: t('Ejecutar', 'Run'),
+            note: item.prompt,
+            action: { type: 'schedule', id, action: 'run' },
+          })
+          choices.push({
+            name: remove,
+            note: item.prompt,
+            action: {
+              type: 'configure',
+              options: { ...opts, schedules: opts.schedules.filter((w) => w.id !== id) },
+            },
+          })
+        }
+      }
+      if (view === 'router' && s.model) {
+        const deep = keyOf(s.model)
+        hint =
+          t(
+            'Elige el modelo rápido. Para tareas complejas se usará ',
+            'Choose the fast model. Complex tasks use ',
+          ) + deep
+        choices.push({
+          name: t('Manual', 'Manual'),
+          active: !opts.routing,
+          action: { type: 'configure', options: { ...opts, routing: undefined } },
+        })
+        for (const m of s.models)
+          choices.push({
+            name: keyOf(m),
+            active: opts.routing?.fast === keyOf(m),
+            action: {
+              type: 'configure',
+              options: { ...opts, routing: { fast: keyOf(m), deep, priority: 'balanced' } },
+            },
+          })
+      }
       break
     }
     case 'verify': {
@@ -1000,6 +1104,47 @@ export function parse(s: State, raw: string): TabAction | string {
   if (text.startsWith('/team ')) return { type: 'team', goal: text.slice(6).trim() }
   if (text.startsWith('/')) {
     const name = text.slice(1).split(/\s+/)[0]!
+    const opts = s.options
+    if (opts) {
+      const match = /^\/\w+\s+(\S+)\s+([\s\S]+)$/.exec(text)
+      if (match && match[2]!.length <= 2000) {
+        const key = match[1]!,
+          prompt = match[2]!
+        const kind = categories.find((x) => x === key)
+        if (name === 'memory' && kind && opts.memory.length < 24)
+          return {
+            type: 'configure',
+            options: { ...opts, memory: [...opts.memory, { kind, text: prompt }] },
+          }
+        if (
+          name === 'workflows' &&
+          /^[a-z][a-z0-9-]{0,31}$/.test(key) &&
+          !builtin.includes(key) &&
+          !opts.workflows.some((x) => x.name === key) &&
+          opts.workflows.length < 32
+        )
+          return {
+            type: 'configure',
+            options: { ...opts, workflows: [...opts.workflows, { name: key, prompt }] },
+          }
+        if (
+          name === 'schedule' &&
+          Number.isInteger(+key) &&
+          +key >= 1 &&
+          +key <= 525600 &&
+          opts.schedules.length < 12
+        )
+          return {
+            type: 'configure',
+            options: {
+              ...opts,
+              schedules: [...opts.schedules, { id: crypto.randomUUID(), minutes: +key, prompt }],
+            },
+          }
+      }
+      const expanded = expandWorkflow(opts, text)
+      if (expanded !== undefined && !builtin.includes(name)) return { type: 'send', text: expanded }
+    }
     if (menu(s, 'commands').choices.some((c) => c.command === name)) return name
     const skill = s.skills.find((sk) => sk.name === name)
     if (skill) return { type: 'send', text, skill: skill.id }

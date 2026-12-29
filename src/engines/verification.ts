@@ -1,8 +1,9 @@
 import type { Change, Emit, Engine, Prompt, Task } from '../core/engine'
 import { reviewPrompt } from '../core/team'
-import { planTests, runTests } from '../storage/test-runner'
+import { planTests, runTests, type TestPlan } from '../storage/test-runner'
 
 export class VerificationRun {
+  failedPlan?: TestPlan
   private controller = new AbortController()
   private decision?: { id: string; resolve: (allow: boolean) => void }
   private reviewer?: Engine
@@ -38,14 +39,16 @@ export class VerificationRun {
       this.emit({ type: 'permission', request: { id, action: 'shell', taskID: task.id, details } })
     })
   }
-  async run(p: Prompt, changes: Change[]) {
+  async run(p: Prompt, changes: Change[], repeat?: TestPlan) {
     const es = p.language === 'es'
     let verdict = ''
     if (p.verification === 'both' || p.verification === 'tests') {
-      const plan = await planTests(
-        this.directory,
-        changes.map((c) => c.file),
-      )
+      const plan =
+        repeat ??
+        (await planTests(
+          this.directory,
+          changes.map((c) => c.file),
+        ))
       if (this.signal.aborted) return
       if (!plan) {
         verdict = es
@@ -69,7 +72,9 @@ export class VerificationRun {
             // Recheck the checkout after waiting for the user's decision.
             await this.validate?.()
             const result = await runTests(this.directory, plan, this.signal)
+            this.emit({ type: 'console', id: task.id, command: plan.command, output: result.output })
             const passed = result.exitCode === 0
+            if (!passed) this.failedPlan = plan
             this.emit({
               type: 'task',
               task: { ...task, status: passed ? 'done' : 'failed', exitCode: result.exitCode },
@@ -120,6 +125,7 @@ export class VerificationRun {
       void reviewer
         .send({
           mode: 'ask',
+          notes: p.notes,
           model: p.model,
           agent: p.agent,
           effort: p.effort,

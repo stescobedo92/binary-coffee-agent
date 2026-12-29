@@ -8,6 +8,7 @@ import {
   type ProjectLocation,
 } from './engine'
 import type { WorkspaceStore } from './snapshot'
+import { expandWorkflow, type ProjectAction, type ProjectOptions, type JobState } from './project-tools'
 import type { Worktrees } from './worktrees'
 import { assignmentPrompt, reviewPrompt, roleLabel, type Assignment } from './team'
 import type { ProjectChoice, Startup } from './startup'
@@ -15,6 +16,7 @@ import { Session, type Action, type State } from './session'
 import { preview, referencedPulls, type Checks, type Pull, type ReviewSource } from './review'
 
 export type TabAction =
+  | ProjectAction
   | { type: 'openProject'; choice: ProjectChoice }
   | { type: 'activate' }
   | Exclude<Action, { type: 'reset' }>
@@ -90,6 +92,11 @@ export class Workspace {
   private refreshTimer?: ReturnType<typeof setInterval>
   private refreshing = false
   private refreshPending = false
+  private options?: ProjectOptions
+  private jobs: Record<string, JobState> = {}
+  private jobTimer?: ReturnType<typeof setInterval>
+  private jobModels = new Map<string, string>()
+  private launching = new Set<string>()
   private readonly abort = new AbortController()
   private stopWatching?: () => void
   private get current() {
@@ -142,6 +149,8 @@ export class Workspace {
   get state(): ViewState {
     return {
       ...this.current.state,
+      options: this.trees?.trusted() ? this.options : undefined,
+      jobs: this.options && this.trees?.trusted() ? this.jobs : undefined,
       ...(this.entries.get(this.active)?.location ?? this.location),
       canIsolate: this.trees?.trusted() && !!this.location.branch,
       canVerify: this.trees?.trusted(),
@@ -202,6 +211,7 @@ export class Workspace {
     assignment?: Assignment,
   ) {
     const id = existing ?? String(this.counter + 1)
+    session.projectOptions = () => (this.trees?.trusted() ? this.options : undefined)
     if (this.store?.image) session.media.load = (image) => this.store?.image?.(id, image)
     this.counter = Math.max(this.counter, Number(id))
     if (!existing) this.dirty.add(id)
@@ -436,6 +446,12 @@ export class Workspace {
       return
     }
     this.entries.delete(id)
+    for (const [key, job] of Object.entries(this.jobs)) {
+      if (job.session === id) {
+        delete this.jobs[key]
+        this.jobModels.delete(key)
+      }
+    }
     entry.stopWatch?.()
     this.dirty.delete(id)
     this.publish()
@@ -527,7 +543,144 @@ export class Workspace {
       }
     }
   }
+  // Persist the definitions only. Every launch requires explicit activation.
+  private async runJob(id: string) {
+    const job = this.jobs[id]
+    const item = this.options?.schedules.find((x) => x.id === id)
+    const model = this.jobModels.get(id)
+    if (!job || !item || !model || this.closed || !this.trees?.trusted() || this.launching.has(id))
+      return
+    if (job.next) job.next = Date.now() + item.minutes * 60000
+    if (this.saveError || Array.from(this.entries.values()).some((e) => !e.tree && e.session.locked)) {
+      job.error =
+        this.current.state.lang === 'es' ? 'Omitida. Proyecto ocupado.' : 'Skipped. Project busy.'
+      this.publish()
+      return
+    }
+    this.launching.add(id)
+    job.error = undefined
+    try {
+      let entry = job.session ? this.entries.get(job.session) : undefined
+      if (!entry) {
+        // Never inherit Auto or Bypass. Keep the active editor untouched.
+        const session = new Session(this.engine.fork(), this.location, this.current.state.lang, model)
+        job.session = this.add(session)
+        entry = this.entries.get(job.session)!
+        this.open.push(job.session)
+        this.layoutChanged = true
+        this.publish()
+        await this.startEntry(entry)
+      }
+      if (this.closed || this.jobs[id] !== job || !this.trees.trusted() || !this.entries.has(entry.id))
+        return
+      const s = entry.session.state
+      if (
+        s.error ||
+        !s.agent ||
+        !s.model ||
+        keyOf(s.model) !== model ||
+        s.mode !== 'agent' ||
+        s.draft ||
+        s.images.length ||
+        s.queued.length ||
+        Array.from(this.entries.values()).some((e) => !e.tree && e.session.locked)
+      )
+        throw Error(s.lang === 'es' ? 'Revisa la pestaña de la tarea.' : 'Check the scheduled tab.')
+      const before = s.history.length
+      const prompt = expandWorkflow(this.options, item.prompt) ?? item.prompt
+      if (!prompt.trim() || prompt.length > 64000)
+        throw Error(
+          s.lang === 'es' ? 'Revisa el flujo de la tarea.' : 'Check the workflow for this task.',
+        )
+      await entry.session.dispatch({ type: 'send', text: prompt })
+      if (s.history.length === before) throw Error(s.error || 'Task unavailable')
+      job.last = Date.now()
+    } catch (err) {
+      job.error = message(err)
+    } finally {
+      this.launching.delete(id)
+      this.flush()
+      this.publish()
+    }
+  }
+
+  private async projectAction(action: ProjectAction) {
+    if (!this.trees?.trusted() || !this.options || !this.store?.configure) return
+    const s = this.current.state
+    try {
+      if (action.type === 'configure') {
+        const next = action.options
+        if (
+          next.workflows.some(
+            (w) =>
+              !this.options!.workflows.some((p) => p.name === w.name) &&
+              s.skills.some((sk) => sk.name === w.name),
+          )
+        )
+          throw Error('Skill name in use')
+        if (
+          next.routing &&
+          JSON.stringify(next.routing) !== JSON.stringify(this.options.routing) &&
+          ![next.routing.fast, next.routing.deep].every((id) => s.models.some((m) => keyOf(m) === id))
+        )
+          throw Error('Model unavailable')
+        const prior = this.options
+        if (
+          JSON.stringify(next.routing) !== JSON.stringify(prior.routing) &&
+          Array.from(this.entries.values()).some((e) => e.session.locked)
+        )
+          throw Error(
+            s.lang === 'es'
+              ? 'Espera a que terminen los turnos activos.'
+              : 'Wait for active turns to finish.',
+          )
+        this.options = this.store.configure(next)
+        for (const id of Object.keys(this.jobs)) {
+          const before = prior.schedules.find((x) => x.id === id)
+          const after = this.options.schedules.find((x) => x.id === id)
+          if (!after || after.prompt !== before?.prompt || after.minutes !== before.minutes) {
+            delete this.jobs[id]
+            this.jobModels.delete(id)
+          }
+        }
+      } else {
+        const { id } = action
+        const item = this.options.schedules.find((x) => x.id === id)
+        if (!item) return
+        const job = (this.jobs[id] ??= {})
+        if (action.action === 'pause') {
+          this.jobs[id] = { ...job, next: undefined }
+        } else {
+          if (!s.model || this.entries.get(this.active)?.tree)
+            throw Error(
+              s.lang === 'es'
+                ? 'Elige un modelo en el proyecto principal.'
+                : 'Select a model in the main checkout.',
+            )
+          if (!job.session || !this.entries.has(job.session)) this.jobModels.set(id, keyOf(s.model))
+          if (action.action === 'run') await this.runJob(id)
+          else {
+            job.next = Date.now() + item.minutes * 60000
+            this.jobTimer ??= setInterval(() => {
+              for (const [key, j] of Object.entries(this.jobs))
+                if (j.next && j.next <= Date.now()) void this.runJob(key)
+            }, 1000)
+          }
+        }
+      }
+    } catch (err) {
+      s.error = message(err)
+    }
+    this.publish()
+  }
   start() {
+    if (this.trees?.trusted() && this.store?.preferences) {
+      try {
+        this.options = this.store.preferences()
+      } catch {
+        this.current.state.error = 'Project settings unavailable'
+      }
+    }
     if (this.reviews && !this.refreshTimer) {
       void this.refreshChecks(false)
       this.refreshTimer = setInterval(() => void this.refreshChecks(true), 120000)
@@ -570,6 +723,10 @@ export class Workspace {
       }
     }
     switch (action.type) {
+      case 'configure':
+      case 'schedule':
+        await this.projectAction(action)
+        break
       case 'team':
         await this.startTeam(action.goal, source)
         break
@@ -638,6 +795,7 @@ export class Workspace {
     else clearTimeout(this.timer)
     this.closed = true
     clearInterval(this.refreshTimer)
+    clearInterval(this.jobTimer)
     this.stopWatching?.()
     for (const entry of this.entries.values()) entry.stopWatch?.()
     this.abort.abort()

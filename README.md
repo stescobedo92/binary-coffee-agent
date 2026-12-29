@@ -123,11 +123,35 @@ Checkpoints cover verified built-in file edits with a reproducible preview for l
 
 In Agent or Auto mode, choose **Related tests**, **Code review**, **Tests and review**, or **Tests with one automatic fix** in `/verify`. The setting applies to this session and resets on restart. The **Run now** actions check the current Changes list without changing your preference.
 
-Binary Coffee looks for matching test filenames beside the source or in common test folders. It uses Node for `node:test`, Bun for other supported JavaScript and TypeScript tests, and Python's `unittest` for Python tests. It can fall back to the package's test script. Auto asks before running each command. The transcript shows the exit code and available test counts. The automatic fix option gives the agent one attempt after a nonzero exit and checks any edits again. A queued follow-up takes priority. A declined command never starts a repair.
+Binary Coffee looks for matching test filenames beside the source or in common test folders. It uses Node for `node:test`, Bun for other supported JavaScript and TypeScript tests, and Python's `unittest` for Python tests. It can fall back to the package's test script. Auto asks before running each command. The transcript shows the exit code and available test counts. With automatic repair enabled, a nonzero exit gives the agent one attempt to fix the problem. Binary Coffee then proposes the original test command again, even when the fix touches another module. Approve the second run to verify the result. A queued follow-up takes priority. A declined command never starts a repair.
 
 Reviews use a separate Chat session and the selected model. The reviewer receives the goal, bounded patch excerpts and available check results. Team members and reviewers consume model usage. Tests run project code on your machine.
 
+## Project tools
+
+Open a trusted folder and select the gear next to the language switch. You can also open each panel by typing its command. The graphical terminal, full-screen window and web view support all seven panels. In native text mode, use the command menu for notes, workflows, schedules, model routing and command history.
+
+| Command | How to use it |
+| --- | --- |
+| `/memory` | Save architecture notes, conventions, decisions and preferences. For example, `/memory conventions Use bun test for the web package`. Notes apply across sessions in this project. The selected provider receives these notes on future turns. Keep secrets out of them. |
+| `/terminal` | Follow active commands and test runs without leaving the session. Inspect the last 40 operations and see the output after each finishes. The app keeps bounded output for the most recent 10 commands in memory. Closing the app discards this output. |
+| `/router` | Pick a fast model and a model for complex tasks. Check a sample prompt locally, then enable routing. Balanced weighs prompt length, task wording and attachments. Speed favors the fast model. Budget prefers the lower published rate when both rates are known. |
+| `/preview` | Start your local web app and enter an HTTP address such as `http://localhost:5173`. Click an element on the snapshot or choose it from the list. **Add to chat** inserts the page path, CSS selector and visible text in your draft. Add instructions and review before sending. |
+| `/workflows` | Save a reusable prompt such as `/workflows review Review $args for regressions and missing tests.` Run it with `/review src/core`. Workflows use the current chat mode and permissions. |
+| `/schedule` | Save an interval in minutes and a prompt, then select **Start** or **Run now**. For example, `/schedule 1440 Review dependency changes and summarize risks.` A scheduled job opens a separate Agent tab in the main checkout and can request approval. |
+| `/github` | Read pull request discussions, inspect recent Actions runs, publish a pull request from a pushed branch or resolve a local Git conflict. |
+
+**Model limits.** The optional ceiling uses USD per million tokens and compares the highest published input or output tier. Models without pricing are excluded when you set a ceiling. This filters eligible models. Total cost still depends on usage and your account terms. If neither model fits, adjust the ceiling or switch to manual selection. A chat can switch providers when you select models from different accounts.
+
+**Local previews.** Use Edge or Chrome and a server on `localhost` or `127.0.0.1` with an explicit port of 1024 or higher. Each capture opens a fresh browser profile. The preview restricts requests to the selected origin and blocks WebSockets. Apps that need authentication, external resources or another API origin may look different. Capture again to refresh.
+
+**Scheduling.** Keep Binary Coffee running. Intervals start when you enable the job. Jobs skip busy intervals, pause on restart and never inherit Auto or Bypass. Pausing prevents future starts. Use the Stop button in the job's tab to interrupt a turn already in progress. Each run can consume model usage.
+
 ## Git and GitHub
+
+For the integrated `/github` panel, install GitHub CLI, sign in with `gh auth login` and configure a GitHub `origin`. Select a repository to view up to 25 open pull requests and 12 recent Actions runs. Open a PR's discussion to see comments and reviews. Push the source branch first, enter a destination branch, title and description, then confirm publication.
+
+For local merge conflicts, edit the proposed resolution, remove the conflict markers and confirm **Save and stage**. Binary Coffee checks the file again before replacing it. The editor supports regular UTF-8 files up to 128 KiB. You can also insert a request for the agent to help resolve a file. Review the staged changes and finish the merge yourself.
 
 The header shows the current repository and branch. The footer shows the full project path. Click the header or type `/repos` to list the main checkout and repositories directly inside the open folder. Selecting a row copies its path.
 

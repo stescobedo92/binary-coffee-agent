@@ -10,6 +10,8 @@ import {
   permissionTargets,
 } from '../ui/permission'
 import { connect } from './transport'
+import { projectDesk } from './desk'
+import { isPanel, routeModel } from '../core/project-tools'
 import { gitDialog } from './git'
 import { attachments } from './attachments'
 import { imageLabel } from '../core/images'
@@ -37,6 +39,7 @@ import {
   filter,
   initialChoice,
   isMenu,
+  commandWithArgs,
   nextMode,
   taskName,
   taskDetail,
@@ -239,6 +242,16 @@ function button(action: string, cls: string, ...children: Child[]) {
   return b
 }
 const t = (es: string, en: string) => tr(state)(es, en)
+const desk = projectDesk(
+  () => state,
+  sync,
+  insert,
+  t,
+  transport.desk,
+  () => {
+    if (!focusPermission()) input.focus()
+  },
+)
 function icon(id: string) {
   const img = node('img', 'provider-icon ' + id)
   img.alt = ''
@@ -1545,6 +1558,7 @@ function drawControls() {
     state.mode,
     state.agent,
     state.model,
+    state.options?.revision,
     state.effort,
     state.workspace,
     state.path,
@@ -1591,6 +1605,7 @@ function drawControls() {
   }
   el('agent').textContent = agentLabel(state, state.agent)
   el('modelName').replaceChildren(
+    ...(state.options?.routing ? ['/router · '] : []),
     ...(state.model ? [icon(state.model.icon), state.model.id] : [t('Elegir modelo', 'Select model')]),
   )
   el('billing').textContent = accountLabel(state)
@@ -1659,6 +1674,7 @@ function draw() {
   if (stick) log.scrollTop = log.scrollHeight
   sidebar()
   if (dialog.open) list()
+  desk.refresh()
   focusPermission(decision)
 }
 
@@ -1698,6 +1714,7 @@ async function sync(action?: TabAction) {
     }
     rev = data.revision
     state = localizedView(data.state)
+    if (action?.type === 'send' && state.error && state.draft && !input.value) input.value = state.draft
     if (action?.type === 'delete' && !state.sessions.some((item) => item.id === action.id)) {
       offsets.delete(action.id)
       for (const store of [foldedCode, rawViews, openActivities])
@@ -1892,7 +1909,7 @@ function choose(item: Choice | undefined) {
     else void sync(item.action)
     return
   }
-  if (!item.command || !isMenu(item.command)) dialog.close()
+  if (!item.command || !isMenu(item.command) || isPanel(item.command)) dialog.close()
   if (item.copyPath) return void copyText(item.copyPath)
   if (item.command) return command(item.command)
   if (item.action) void sync(item.action)
@@ -1943,6 +1960,16 @@ async function submit(steer = false) {
     command(result)
     return
   }
+  if (result.type === 'configure') {
+    await sync(result)
+    if (state.options?.revision !== result.options.revision + 1)
+      return notify(t('No se pudo guardar', 'Could not save'), false)
+    input.value = ''
+    updateSendButton()
+    await saveDraft()
+    notify(t('Guardado en el proyecto', 'Saved for this project'), true)
+    return
+  }
   if (result.type === 'mode' || result.type === 'effort') {
     if (state.busy)
       return notify(
@@ -1965,13 +1992,28 @@ async function submit(steer = false) {
   )
     return command('team')
   if (!state.agent || input.value.length > 64000) return
-  if (result.type === 'send' && state.images.length) {
-    if (state.model.vision === false)
+  if (result.type === 'send') {
+    if (result.text.length > 64000 || !result.text.trim())
+      return notify(t('Revisa la longitud del mensaje.', 'Check message length.'), false)
+    const chosen = routeModel(
+      state.options,
+      state.models,
+      state.model,
+      result.text,
+      !!state.images.length,
+      state.tokens,
+    )
+    if (!chosen)
+      return notify(
+        t('Ningún modelo cumple los límites de /router.', 'No model meets the /router constraints.'),
+        false,
+      )
+    if (state.images.length && chosen.vision === false)
       return notify(
         t('Elige un modelo que acepte imágenes.', 'Select a model that supports images.'),
         false,
       )
-    result.imageIDs = state.images.map((ref) => ref.id)
+    if (state.images.length) result.imageIDs = state.images.map((ref) => ref.id)
   }
   if (state.busy && state.queued.length >= queueLimit)
     return notify(
@@ -1991,6 +2033,7 @@ async function submit(steer = false) {
 
 function command(key: string, file?: string) {
   if (!state) return
+  if (isPanel(key) && state.options) return desk.open(key)
   if (key === 'sessions') return toggleBoard(infoPanel.dataset.section !== 'sessions')
   if (isMenu(key)) {
     if (
@@ -2116,7 +2159,7 @@ dialog.onclose = () => {
   }
 }
 document.addEventListener('keydown', (e) => {
-  if (el<HTMLDialogElement>('gitDialog').open) return
+  if (el<HTMLDialogElement>('gitDialog').open || desk.dialog.open) return
   if (!state || e.isComposing || pictures.keydown(e)) return
   const key = e.key
   if (!dialog.open && state.permissions.length && key === 'Enter' && e.repeat) {
@@ -2153,7 +2196,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target === boardFilter && !e.ctrlKey && !e.altKey) return
   if (dialog.open) {
     if (key === 'Enter' && e.target instanceof HTMLAnchorElement) return
-    if (current === 'commands' && key === 'Enter' && /^\/?team\s+\S/i.test(query.value)) {
+    if (current === 'commands' && key === 'Enter' && commandWithArgs(state, query.value)) {
       e.preventDefault()
       dialog.close()
       insert('/' + query.value.replace(/^\//, ''))

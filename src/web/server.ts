@@ -4,12 +4,19 @@ import type { Client } from '../core/application'
 import type { TabAction, ViewState } from '../core/workspace'
 import { gitRequest } from '../core/git'
 import { gitActions } from '../storage/git-actions'
+import { preferences, scheduleAction } from '../storage/preferences'
+import { deskRequest, githubActions } from '../storage/github'
+import { previewer } from '../storage/preview'
 import { imageInput, imageLimit, maxImageInput } from '../core/images'
 
 export function validAction(value: unknown): value is TabAction {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
   const a = value as Record<string, unknown>
   switch (a.type) {
+    case 'configure':
+      return preferences.safeParse(a.options).success
+    case 'schedule':
+      return scheduleAction.safeParse(value).success
     case 'openProject':
       return a.choice === 'trust' || a.choice === 'restricted' || a.choice === 'quit'
     case 'activate':
@@ -112,17 +119,34 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   })
   if (!bundle.success) throw new Error(bundle.logs.map((log) => log.message).join('\n'))
   const token = crypto.randomUUID()
-  const git = gitActions(() => app.state)
+  const gitLocks = new Set<string>()
+  const git = gitActions(() => app.state, gitLocks)
+  const github = githubActions(() => app.state, gitLocks)
+  const preview = previewer()
   let revision = 0
   const off = app.subscribe(() => revision++)
   // Completed turns, catalogs and file lists can dwarf a streamed token.
   // Reuse them only when the requesting client has the exact same base.
-  type Base = Pick<ViewState, 'models' | 'skills' | 'agents' | 'changes' | 'connections'>
+  type Base = Pick<
+    ViewState,
+    'models' | 'skills' | 'agents' | 'changes' | 'connections' | 'consoleRecords' | 'options'
+  >
   let base:
     | (Base & { revision: number; turn: ViewState['history'][number]; trackedFiles?: string[] })
     | undefined
   const json = (previous?: string | null) => {
-    const { history, models, skills, agents, changes, connections, trackedFiles, ...live } = app.state
+    const {
+      history,
+      models,
+      skills,
+      agents,
+      changes,
+      connections,
+      trackedFiles,
+      consoleRecords,
+      options,
+      ...live
+    } = app.state
     const turn = history.at(-1)
     const partial =
       base &&
@@ -134,9 +158,22 @@ export async function serve(app: Client, files: string[], motion: boolean) {
       base.agents === agents &&
       base.changes === changes &&
       base.trackedFiles === trackedFiles &&
-      base.connections === connections
+      base.connections === connections &&
+      base.consoleRecords === consoleRecords &&
+      base.options === options
     base = turn
-      ? { revision, turn, models, skills, agents, changes, connections, trackedFiles }
+      ? {
+          revision,
+          turn,
+          models,
+          skills,
+          agents,
+          changes,
+          connections,
+          trackedFiles,
+          consoleRecords,
+          options,
+        }
       : undefined
     // Changes are immutable between replacements of the session's changes array.
     // Do not retransmit large patches on every token.
@@ -148,7 +185,17 @@ export async function serve(app: Client, files: string[], motion: boolean) {
     return Response.json(
       {
         revision,
-        state: { ...live, history, models, skills, agents, changes, connections },
+        state: {
+          ...live,
+          history,
+          models,
+          skills,
+          agents,
+          changes,
+          connections,
+          consoleRecords,
+          options,
+        },
         files: trackedFiles ?? files,
         motion,
       },
@@ -201,7 +248,7 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         return json(req.headers.get('x-bncf-base'))
       }
       if (
-        (path === '/action' || path === '/git') &&
+        (path === '/action' || path === '/git' || path === '/desk') &&
         req.method === 'POST' &&
         origin === server.url.origin &&
         req.headers.get('content-type') === 'application/json'
@@ -209,6 +256,15 @@ export async function serve(app: Client, files: string[], motion: boolean) {
         const action = await req.json().catch(() => null)
         const source = req.headers.get('x-bncf-session')
         if (!source || source !== app.state.active) return new Response(null, { status: 409, headers })
+        if (path === '/desk') {
+          if (app.state.startup || !app.state.options || !app.state.canManageGit) return forbidden()
+          const parsed = deskRequest.safeParse(action)
+          if (!parsed.success) return new Response(null, { status: 400, headers })
+          const a = parsed.data
+          const result =
+            a.action === 'preview' ? await preview.capture(a.url, server.url.port) : await github(a)
+          return Response.json(result, { headers })
+        }
         if (path === '/git') {
           if (!gitRequest(action)) return new Response(null, { status: 400, headers })
           return Response.json(await git(action), { headers })
@@ -224,6 +280,7 @@ export async function serve(app: Client, files: string[], motion: boolean) {
   return {
     url: server.url.href + '#' + token,
     stop() {
+      preview.stop()
       off()
       void server.stop(true)
     },

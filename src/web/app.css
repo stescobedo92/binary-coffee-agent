@@ -2949,3 +2949,169 @@ footer > [data-action='new'],
     display: block;
   }
 }
+#desk {
+  width: min(815px, 94vw);
+  overflow: hidden;
+  max-height: 92dvh;
+  font: 14px/1.5 var(--mono);
+}
+#desk[open] {
+  display: flex;
+  flex-direction: column;
+}
+#desk .d-head {
+  justify-content: space-between;
+  padding: 14px 20px;
+}
+#desk .d-head h2 {
+  flex: 1;
+}
+#desk nav,
+.desk-row {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#desk nav {
+  padding: 0 16px 12px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 12px;
+  gap: 2px;
+}
+#desk button {
+  padding: 6px 9px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+#desk button:is(:hover, :focus-visible),
+#desk button.selected,
+#desk [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--add);
+}
+#desk button.primary {
+  background: var(--primary);
+  color: var(--bright);
+  font-weight: 650;
+}
+#desk button.primary:disabled {
+  opacity: 0.55;
+}
+#desk button.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+#desk .desk-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px;
+  min-height: 0;
+  scrollbar-color: var(--rule) transparent;
+}
+.desk-body,
+.desk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.desk-card,
+#desk details {
+  border: 1px solid var(--rule);
+  background: var(--side);
+  padding: 12px;
+  border-radius: 6px;
+}
+#desk summary {
+  cursor: pointer;
+  color: var(--link);
+}
+#desk details[open] summary {
+  margin-bottom: 12px;
+}
+#desk .desk-hint {
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#desk input,
+#desk textarea {
+  padding: 9px 11px;
+  outline: none;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  width: 100%;
+  height: auto;
+  max-height: 35vh;
+  resize: vertical;
+  line-height: 1.5;
+  font: inherit;
+  caret-color: var(--accent);
+}
+#desk textarea.conflict {
+  height: 28vh;
+}
+#desk .desk-row > input {
+  flex: 1;
+  min-width: 110px;
+}
+#desk .desk-row > strong:first-child {
+  margin-right: auto;
+}
+#desk input:focus,
+#desk textarea:focus {
+  border-color: var(--accent);
+}
+#desk .danger {
+  color: var(--minus);
+}
+#desk a {
+  color: var(--link);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+#desk a:hover {
+  text-decoration: underline;
+}
+#desk canvas {
+  display: block;
+  width: min(100%, max(300px, calc((92dvh - 375px) * 1.6)));
+  margin-inline: auto;
+  cursor: crosshair;
+  border-radius: 4px;
+}
+#desk .desk-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+#desk pre.desk-text {
+  font-size: 13px;
+  padding: 12px;
+  background: var(--editor);
+  max-height: 260px;
+  overflow: auto;
+}
+.desk-feedback {
+  color: var(--accent);
+  padding: 10px 20px;
+  border-top: 1px solid var(--rule);
+}
+.desk-feedback:empty,
+.desk-body:empty {
+  display: none;
+}
+.desk-models {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  max-height: 210px;
+  margin-top: 9px;
+}
+#desk .desk-models button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}

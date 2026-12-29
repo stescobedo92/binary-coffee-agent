@@ -20,6 +20,7 @@ import { loadMcp } from './mcp'
 import { readTodos, failureKind, questionForm, shellFailure, toolChanges } from './agent-tools'
 import { autoEligible } from './auto'
 import { VerificationRun } from './verification'
+import type { TestPlan } from '../storage/test-runner'
 import { capture, confirmed, restoreFile } from '../storage/checkpoints'
 import type { Checkpoint } from '../core/engine'
 
@@ -151,6 +152,7 @@ export class OpenCodeEngine implements Engine {
   private stopRequested = false
   private needsDiff = false
   private checking?: VerificationRun
+  private failedPlan?: TestPlan
   private finishing = false
   private interventions = new Set<string>()
   private get location() {
@@ -290,6 +292,10 @@ export class OpenCodeEngine implements Engine {
             provider: m.providerID,
             label: labels.get(m.providerID)!,
             context: m.limit.context,
+            maxRate: m.cost?.length
+              ? Math.max(...m.cost.map((c) => Math.max(c.input, c.output)))
+              : undefined,
+            faster: m.experimental?.speed?.faster,
             icon: identity(m.id, m.providerID, m.family),
             vision: m.capabilities.input.some((type) => type === 'image' || type.startsWith('image/')),
             defaultEffort: m.variants.find(
@@ -330,6 +336,7 @@ export class OpenCodeEngine implements Engine {
   async send(p: Prompt) {
     if (this.running || !validID(p.model.id) || !validID(p.model.provider))
       throw Error('Model unavailable')
+    if (!p.retryTests) this.failedPlan = undefined
     // Fallback patches, like sessions.diff(), belong only to this prompt.
     this.applied.clear()
     this.captures.clear()
@@ -383,11 +390,11 @@ export class OpenCodeEngine implements Engine {
             ' unless the user explicitly asks for a different language. Preserve identifiers, commands and quoted source text.',
         })
       }
-      if (this.current?.mode !== p.mode)
+      if (this.current?.mode !== p.mode || this.current.notes !== p.notes)
         await this.sdk.experimental.session.instructions.entry.put({
           sessionID: this.session,
           key: 'bncf.mode',
-          value: instructions[p.mode],
+          value: [instructions[p.mode], p.notes].filter(Boolean).join('\n\n'),
         })
       this.tools.clear()
       this.current = { ...p, images: undefined }
@@ -577,6 +584,11 @@ export class OpenCodeEngine implements Engine {
         const tool = this.tools.get(e.data.id)
         if (tool && !tool.server) {
           if (tool.name === 'todowrite') tool.todos = readTodos(e.data.input.todos)
+          if (
+            ['shell', 'bash', 'powershell'].includes(tool.name) &&
+            typeof e.data.input.command === 'string'
+          )
+            this.emit({ type: 'console', id: e.data.id, command: e.data.input.command })
           const detail = toolDetail(tool.name, e.data.input)
           if (detail)
             this.emit({ type: 'task', task: { id: e.data.id, ...tool, detail, status: 'running' } })
@@ -590,6 +602,16 @@ export class OpenCodeEngine implements Engine {
           e.type === 'session.tool.success' && tool && !tool.server
             ? shellFailure(tool.name, e.data.metadata, e.data.content)
             : undefined
+        if (tool && !tool.server && ['shell', 'bash', 'powershell'].includes(tool.name)) {
+          const output =
+            e.type === 'session.tool.failed'
+              ? e.data.error.message
+              : e.data.content
+                  .filter((c) => c.type === 'text')
+                  .map((c) => ('text' in c && typeof c.text === 'string' ? c.text : ''))
+                  .join('\n')
+          this.emit({ type: 'console', id: e.data.id, output })
+        }
         if (e.type === 'session.tool.success' && !failure) {
           if (tool?.name === 'todowrite' && !tool.server) {
             const items = readTodos(e.data.metadata?.todos) ?? tool.todos
@@ -653,7 +675,7 @@ export class OpenCodeEngine implements Engine {
 
   private async verify(p: Prompt, changes: Change[]) {
     if (
-      !changes.length ||
+      (!changes.length && !(p.retryTests && this.failedPlan)) ||
       !p.verification ||
       p.verification === 'off' ||
       p.mode === 'ask' ||
@@ -669,7 +691,10 @@ export class OpenCodeEngine implements Engine {
       this.validate,
     ))
     try {
-      await task.run(p, changes)
+      // Retain the server-built argv for exactly one repair turn. A fix in
+      // a different module must still rerun the test that originally failed.
+      await task.run(p, changes, p.retryTests ? this.failedPlan : undefined)
+      this.failedPlan = p.retryTests ? undefined : task.failedPlan
     } catch {
       if (!this.stopRequested)
         this.emit({
