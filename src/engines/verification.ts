@@ -13,6 +13,7 @@ export class VerificationRun {
     private directory: string,
     private emit: Emit,
     private fork: () => Engine,
+    private validate?: () => Promise<void>,
   ) {}
   reply(id: string, allow: boolean) {
     if (!this.decision || this.decision.id !== id) return false
@@ -65,6 +66,8 @@ export class VerificationRun {
           verdict = es ? 'Ejecución rechazada.' : 'Test run declined.'
         } else {
           try {
+            // Recheck the checkout after waiting for the user's decision.
+            await this.validate?.()
             const result = await runTests(this.directory, plan, this.signal)
             const passed = result.exitCode === 0
             this.emit({

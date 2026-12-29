@@ -36,6 +36,18 @@ test('price',()=>assert.equal(price,35))`,
       'test',
     ])
     expect(await planTests(root, ['../outside.js'])).toBeUndefined()
+    put(
+      'test/beans.test.ts',
+      `import {test,expect} from 'bun:test'
+test('beans',()=>expect(6*7).toBe(42))`,
+    )
+    const bun = await planTests(root, ['src/beans.ts'])
+    expect(bun?.argv.slice(1)).toEqual(['--no-env-file', 'test', './test/beans.test.ts'])
+    const checked = await runTests(root, bun!, signal)
+    expect(checked.exitCode).toBe(0)
+    expect(checked.counts).toContain('1 pass')
+    rmSync(join(root, 'test', 'beans.test.ts'))
+    await expect(runTests(root, bun!, signal)).rejects.toThrow()
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

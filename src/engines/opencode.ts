@@ -662,8 +662,11 @@ export class OpenCodeEngine implements Engine {
       this.abort.signal.aborted
     )
       return
-    const task = (this.checking = new VerificationRun(this.options.directory, this.emit, () =>
-      this.fork(this.options.directory, this.validate),
+    const task = (this.checking = new VerificationRun(
+      this.options.directory,
+      this.emit,
+      () => this.fork(this.options.directory, this.validate),
+      this.validate,
     ))
     try {
       await task.run(p, changes)

@@ -52,12 +52,12 @@ export async function planTests(root: string, changes: string[]): Promise<TestPl
   }
   const targets = [...tests].sort().slice(0, 32)
   const args = targets.map((f) => './' + f.replaceAll('\\', '/'))
-  const plan = (name: string, exe: string, params: string[]): TestPlan => ({
+  const plan = (name: string, exe: string, params: string[], selected = targets): TestPlan => ({
     command: [name, ...params.map((x) => (/^[a-zA-Z0-9._/-]+$/.test(x) ? x : JSON.stringify(x)))].join(
       ' ',
     ),
     argv: [exe, ...params],
-    files: targets,
+    files: selected,
   })
   if (targets.length && targets.every((f) => pythonTest.test(basename(f)))) {
     const py = Bun.which('python3') ?? Bun.which('python')
@@ -81,13 +81,18 @@ export async function planTests(root: string, changes: string[]): Promise<TestPl
       pkg.scripts.test.trim() &&
       !pkg.scripts.test.includes('no test specified')
     )
-      return plan('bun', process.execPath, ['--no-env-file', 'run', 'test'])
+      return plan('bun', process.execPath, ['--no-env-file', 'run', 'test'], ['package.json'])
   } catch {
     /* No package test command. */
   }
 }
 
 export async function runTests(root: string, plan: TestPlan, signal: AbortSignal) {
+  signal.throwIfAborted()
+  for (const file of plan.files) {
+    if (!localPath(root, file, false) || !(await stat(join(root, file))).isFile())
+      throw Error('Test target changed')
+  }
   signal.throwIfAborted()
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
